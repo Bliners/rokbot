@@ -37,10 +37,10 @@
 ## 제품 데모
 
 <div align="center">
-  <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r2">
+  <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r3">
     <img src="docs/assets/intro-poster.png" alt="RokBot 2.0 1080p 제품 소개 영상 재생 (1:24)" width="90%" />
   </a>
-  <p><strong>▶ 커버를 클릭해 1080p 영상 바로 재생</strong> — <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r2">English (1:24)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r2">中文版 (1:22)</a> · <a href="https://rokbot.cosfoc.com/en/#video">공식 사이트에서 보기</a></p>
+  <p><strong>▶ 커버를 클릭해 1080p 영상 바로 재생</strong> — <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r3">English (1:24)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r3">中文版 (1:22)</a> · <a href="https://rokbot.cosfoc.com/en/#video">공식 사이트에서 보기</a></p>
 </div>
 
 | 데스크톱 워크스페이스 | 모바일 네이티브 경험 |

@@ -37,10 +37,10 @@
 ## 製品デモ
 
 <div align="center">
-  <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r2">
+  <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r3">
     <img src="docs/assets/intro-poster.png" alt="RokBot 2.0 1080p 製品紹介動画を再生 (1:24)" width="90%" />
   </a>
-  <p><strong>▶ カバーをクリックして 1080p 動画を再生</strong> — <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r2">English (1:24)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r2">中文版 (1:22)</a> · <a href="https://rokbot.cosfoc.com/en/#video">公式サイトで視聴</a></p>
+  <p><strong>▶ カバーをクリックして 1080p 動画を再生</strong> — <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r3">English (1:24)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r3">中文版 (1:22)</a> · <a href="https://rokbot.cosfoc.com/en/#video">公式サイトで視聴</a></p>
 </div>
 
 | デスクトップワークスペース | モバイルネイティブ体験 |
