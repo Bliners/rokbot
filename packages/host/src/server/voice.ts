@@ -10,7 +10,13 @@ import type { HostDatabase } from '../storage/db.js';
 import { HttpError, notFound, resolveAllowedCorsOrigin } from '../util/http.js';
 import { fetchWithTransientRetry } from '../util/fetch-retry.js';
 import { newToken, sha256Hex, uuid } from '../util/ids.js';
-import { readSpeechConfig, readVoiceConfig, synthesizeSpeechFromConfig, transcribeAudio } from './external-services.js';
+import {
+  getVoiceOptions,
+  readSpeechConfig,
+  readVoiceConfig,
+  synthesizeSpeechFromConfig,
+  transcribeAudio,
+} from './external-services.js';
 
 const VOICE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VOICE_CACHE_MAX_BYTES = 100 * 1024 * 1024;
@@ -388,6 +394,7 @@ export async function synthesizeSpeechAudio(opts: {
   signal?: AbortSignal;
   dataDir?: string;
   fetchImpl?: FetchLike;
+  onError?: (err: string) => void;
 }): Promise<{ buffer: Buffer; contentType: string; isFallback: boolean }> {
   const inputText = opts.text.trim() || ' ';
   const resolvedVoice = resolveTtsVoiceId(opts.voice, inputText);
@@ -403,6 +410,7 @@ export async function synthesizeSpeechAudio(opts: {
       speed: resolvedSpeed,
       signal: opts.signal,
       fetchImpl: opts.fetchImpl,
+      onError: opts.onError,
     });
     if (cfgRes) {
       return cfgRes;
@@ -720,7 +728,11 @@ export class VoiceGateway {
       throw new HttpError(429, 'too many pending voice sessions for this user');
     }
     const agent = this.db.getAgentRecord(params.agentId);
-    const persistedVoice = normalizeVoicePreference(agent?.voice);
+    const voiceDefaults = getVoiceOptions(this.db.dataDir).defaults;
+    const persistedVoice = normalizeVoicePreference(agent?.voice, {
+      voiceId: voiceDefaults.voiceId,
+      speed: voiceDefaults.speed,
+    });
     const voice = params.voice ? normalizeVoicePreference(params.voice, persistedVoice) : persistedVoice;
     if (params.voice && agent) {
       this.db.updateAgentFields(params.agentId, { voice: { ...voice } });
@@ -1477,10 +1489,14 @@ export class VoiceGateway {
     this.pending.delete(secret);
 
     const deviceKey = session.deviceId ?? session.userId;
-    if (this.activeCallsByDevice.has(deviceKey)) {
-      socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
-      socket.destroy();
-      return;
+    const existingCall = this.activeCallsByDevice.get(deviceKey);
+    if (existingCall) {
+      this.activeCallsByDevice.delete(deviceKey);
+      try {
+        existingCall.ws.close(1012, 'replaced by reconnect');
+      } catch {
+        // ignore
+      }
     }
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
@@ -2135,6 +2151,7 @@ export class VoiceGateway {
     let resolvedUserText = userText.trim();
     let userWav: Buffer | null = null;
     let sttDroppedAsEcho = false;
+    let sttErrorDetail: string | undefined;
     if (userPcm && userPcm.length > 0) {
       userWav = encodePcm16ToWav(userPcm, SAMPLE_RATE, 1);
       if (!resolvedUserText) {
@@ -2144,6 +2161,9 @@ export class VoiceGateway {
           filename: 'voice-turn.wav',
           language: activeCall.voice.language,
           fetchImpl: this.fetchImpl,
+          onError: (err) => {
+            sttErrorDetail = err;
+          },
         });
         if (stt?.text) {
           const recentBotText = echoHooks?.getRecentAssistantEcho() ?? null;
@@ -2167,9 +2187,17 @@ export class VoiceGateway {
     if (!resolvedUserText) {
       // Fail closed when real audio PCM was submitted in non-demo mode and STT produced nothing
       if (userPcm && userPcm.length > 0 && this.kernel && !this.kernel.isDemoLlmMode()) {
+        const sttMsg = sttErrorDetail
+          ? `Speech transcription failed: ${sttErrorDetail}`
+          : 'Speech transcription failed or STT provider is unconfigured';
         sendEvent('error', {
+          error: {
+            type: 'server_error',
+            code: 'stt_unavailable',
+            message: sttMsg,
+          },
           code: 'stt_unavailable',
-          message: 'Speech transcription failed or STT provider is unconfigured',
+          message: sttMsg,
         });
         return;
       }
@@ -2236,6 +2264,7 @@ export class VoiceGateway {
       // without triggering HTTP 429 burst limits on external relays, while pipelining with LLM & client playback.
       emitChain = emitChain.then(async () => {
         if (respState.cancelled || respState.abortController.signal.aborted) return;
+        let ttsErrorDetail: string | undefined;
         const synth = await synthesizeSpeechAudio({
           text: speakable,
           voice: activeCall.voice.voiceId,
@@ -2243,6 +2272,9 @@ export class VoiceGateway {
           signal: respState.abortController.signal,
           dataDir: this.db.dataDir,
           fetchImpl: this.fetchImpl,
+          onError: (err) => {
+            ttsErrorDetail = err;
+          },
         });
         if (respState.cancelled || respState.abortController.signal.aborted || synth.buffer.length === 0) return;
 
@@ -2273,9 +2305,17 @@ export class VoiceGateway {
             });
           }
         } else {
+          const ttsMsg = ttsErrorDetail
+            ? `Text-to-speech failed: ${ttsErrorDetail}`
+            : 'Text-to-speech synthesis failed or TTS provider is unavailable';
           sendEvent('error', {
+            error: {
+              type: 'server_error',
+              code: 'tts_unavailable',
+              message: ttsMsg,
+            },
             code: 'tts_unavailable',
-            message: 'Text-to-speech synthesis failed or TTS provider is unavailable',
+            message: ttsMsg,
           });
         }
       });

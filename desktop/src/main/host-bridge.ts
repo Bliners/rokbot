@@ -24,6 +24,7 @@ export interface HostSseFrame {
 }
 
 import { isTailcatAddress, normalizeTailcatLink } from './tailcat.js';
+import { VoiceWsProxy } from './voice-ws-proxy.js';
 
 export interface ActiveHostTransportTarget {
   accountId: string;
@@ -495,6 +496,7 @@ export class HostBridge {
   private readonly streamStates = new Map<'events' | 'notifications', HostConnectionState>();
   private readonly inflightRequests = new Map<string, AbortController>();
   private readonly vncTicketCache = new Map<string, string>();
+  private readonly voiceWsProxy = new VoiceWsProxy();
   private subscribedChannels = new Set<string>();
   private foreground = true;
   private backgroundedAtMs = 0;
@@ -1685,8 +1687,9 @@ export class HostBridge {
   }
 
   /**
-   * Rewrites a Host-issued Voice WebSocket URL onto the active effective base URL
-   * (supporting Tailcat loopback tunnels and custom public origins).
+   * Registers a Host-issued Voice WebSocket URL behind the local loopback relay so:
+   * - `Origin` is rewritten to the upstream origin (avoiding `rokbot-app://app` 403 rejections).
+   * - Tailcat is attempted first when active, with automatic fallback to the direct gateway URL.
    */
   async resolveVoiceWsUrl(rawUrl: string): Promise<string> {
     if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
@@ -1707,9 +1710,23 @@ export class HostBridge {
       throw buildRpcError(400, { error: 'Invalid voice WebSocket protocol' }, 'Invalid voice WebSocket protocol');
     }
     const effective = this.resolveEffectiveBaseUrl(creds.account);
-    const base = new URL(effective.url);
-    const wsProto = base.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${wsProto}//${base.host}${parsed.pathname}${parsed.search}`;
+    const primaryBase = new URL(effective.url);
+    const primaryWsProto = primaryBase.protocol === 'https:' ? 'wss:' : 'ws:';
+    const primaryUrl = `${primaryWsProto}//${primaryBase.host}${parsed.pathname}${parsed.search}`;
+
+    const directBaseRaw = creds.account.gatewayUrl.replace(/\/+$/, '');
+    let fallbackUrl: string | undefined;
+    if (effective.viaTailcat && directBaseRaw !== effective.url) {
+      const directBase = new URL(directBaseRaw);
+      const directWsProto = directBase.protocol === 'https:' ? 'wss:' : 'ws:';
+      fallbackUrl = `${directWsProto}//${directBase.host}${parsed.pathname}${parsed.search}`;
+    }
+
+    return await this.voiceWsProxy.registerTarget({ primaryUrl, fallbackUrl });
+  }
+
+  disposeVoiceProxy(): void {
+    this.voiceWsProxy.close();
   }
 }
 
