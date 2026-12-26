@@ -7,6 +7,7 @@ import { getPluginEngine } from '../plugins/engine.js';
 import { getConfiguredMediaCapabilities } from '../server/external-services.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
+import { modelSupportsNativeVision } from './model-catalog.js';
 
 export type PromptRole = 'parent' | 'automation' | 'generalPurpose' | 'computerUse' | 'browserUse';
 
@@ -912,6 +913,7 @@ export interface AssemblePromptParams {
   oasisAvailable?: boolean;
   publicUrl?: string;
   scenario?: ScenarioKey;
+  modelSupportsVision?: boolean;
   syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
 }
 
@@ -976,6 +978,27 @@ export class PromptAssembler {
     const identityParts = [LOCAL_MODEL_IDENTITY_PROMPT_LINE];
     const modelNote = modelIdentityDirective(modelCfg, speaker.id, params.scenario);
     if (modelNote) identityParts.push(modelNote);
+    const inferFromActiveRouteProfile = (): boolean => {
+      const route =
+        (params.scenario ? modelCfg?.scenarioRoutes?.[params.scenario] : undefined) ??
+        modelCfg?.botRoutes?.[speaker.id] ??
+        modelCfg?.defaultRoute;
+      if (!route?.profileId) return false;
+      const prof = modelCfg?.profiles?.find((p) => p.id === route.profileId);
+      if (!prof) return false;
+      const prov = modelCfg?.providers?.find((p) => p.id === prof.providerId);
+      if (!prov || prov.baseUrl === 'demo://local') return false;
+      return modelSupportsNativeVision(prof.model);
+    };
+    const hasNativeVision =
+      typeof params.modelSupportsVision === 'boolean'
+        ? params.modelSupportsVision
+        : inferFromActiveRouteProfile();
+    if (hasNativeVision) {
+      identityParts.push(
+        '- **Native multimodal vision**: Your active model directly sees user-attached images, screen picks, and tool screenshots in its visual input. Inspect them directly with your built-in vision — do NOT call external image-recognition, vision, 识图, or OCR tools/connectors unless the user explicitly asks for external OCR.',
+      );
+    }
     sections.push({ tier: 'cohort', key: 'model_identity', content: identityParts.join('\n\n') });
 
     if (role === 'parent' && process.env.ROKBOT_TASK_PROGRESS_PROMPT !== '0') {

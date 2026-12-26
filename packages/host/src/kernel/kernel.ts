@@ -2444,6 +2444,7 @@ export class AgentKernel {
     const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
     const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
     const boxEnv = this.resolvePromptBoxEnv(conversationAgentId, effectiveUserId);
+    const activeVisionCandidate = this.router.resolveCandidates(speaker.id, opts?.scenario)[0];
     const assembled = this.prompts.assemble({
       role: opts?.role ?? 'parent',
       speaker,
@@ -2452,6 +2453,7 @@ export class AgentKernel {
       isGroup: conversation.isGroup,
       voiceCallMode: opts?.voiceCallMode,
       scenario: opts?.scenario,
+      modelSupportsVision: activeVisionCandidate?.supportsVision === true,
       ...boxEnv,
       syncedAttachments: opts?.syncedAttachments,
     });
@@ -2950,6 +2952,7 @@ export class AgentKernel {
       const offeredTools = this.tools.getToolsForAgent(speaker.id, {
         conversationAgentId: convId,
         userId,
+        modelSupportsVision: activeCandidate?.supportsVision === true,
       });
       const offeredToolNames = new Set(offeredTools.map((t) => t.name));
       const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({ maxConcurrency: 4 });
@@ -5654,6 +5657,8 @@ export class AgentKernel {
       },
       async (ctx) => {
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
+        const subVisionSupported =
+          this.router.resolveCandidates(speaker.id, 'subagent', routeSnapshot)[0]?.supportsVision === true;
         const assembled = this.prompts.assemble({
           role: params.subagentType,
           speaker,
@@ -5661,6 +5666,7 @@ export class AgentKernel {
           userId: params.userId,
           isGroup: false,
           scenario: 'subagent',
+          modelSupportsVision: subVisionSupported,
           ...boxEnv,
         });
         const messages: ChatMessage[] = [
@@ -5668,7 +5674,11 @@ export class AgentKernel {
           { role: 'user', content: params.prompt },
         ];
         const tools = this.tools
-          .getToolsForAgent(speaker.id, { conversationAgentId: conv.id, userId: params.userId })
+          .getToolsForAgent(speaker.id, {
+            conversationAgentId: conv.id,
+            userId: params.userId,
+            modelSupportsVision: subVisionSupported,
+          })
           .filter((t) => !excludedTools.has(t.name));
         const maxSteps = Math.max(1, Math.min(32, params.maxSteps ?? 16));
         const turnState = new TurnStateHandle({ maxSteps });
@@ -6071,11 +6081,14 @@ export class AgentKernel {
 
     let textAccum = '';
     try {
+      const voiceVisionSupported =
+        this.router.resolveCandidates(agentId, hasVoiceCallRoute ? 'voiceCall' : undefined)[0]?.supportsVision === true;
       const voiceTools = hasVoiceCallRoute
         ? []
         : this.tools.getToolsForAgent(agentId, {
             conversationAgentId: agentId,
             userId,
+            modelSupportsVision: voiceVisionSupported,
           });
       const maxSteps = hasVoiceCallRoute ? 1 : 4;
       for (let step = 0; step < maxSteps; step++) {

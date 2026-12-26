@@ -115,6 +115,7 @@ export interface VoiceFileConfig {
     latency?: string;
     timeoutMs?: number;
   };
+  ttsFallbacks?: Array<NonNullable<VoiceFileConfig['tts']>>;
   selection?: {
     enabled?: boolean;
     candidates?: VoiceCandidateConfig[];
@@ -153,8 +154,13 @@ export function isVoiceCallsEnabled(dataDir: string): boolean {
 
 export function isTtsConfigured(dataDir: string): boolean {
   const cfg = readVoiceConfig(dataDir);
-  if (cfg?.tts?.endpoint?.trim() && cfg.tts.enabled !== false) {
-    return true;
+  if (cfg?.tts?.enabled !== false) {
+    if (cfg?.tts?.endpoint?.trim()) {
+      return true;
+    }
+    if (Array.isArray(cfg?.ttsFallbacks) && cfg!.ttsFallbacks!.some((f) => f && f.enabled !== false && f.endpoint?.trim())) {
+      return true;
+    }
   }
   const envUrl = process.env.ROKBOT_TTS_URL?.trim();
   if (envUrl && !['0', 'off', 'false'].includes(envUrl.toLowerCase())) {
@@ -165,7 +171,9 @@ export function isTtsConfigured(dataDir: string): boolean {
 
 export function isSttConfigured(dataDir: string): boolean {
   const cfg = readSpeechConfig(dataDir);
-  return Boolean(cfg && cfg.enabled !== false && cfg.endpoint?.trim());
+  if (!cfg || cfg.enabled === false) return false;
+  if (cfg.endpoint?.trim()) return true;
+  return Boolean(Array.isArray(cfg.fallbacks) && cfg.fallbacks.some((f) => f && f.enabled !== false && f.endpoint?.trim()));
 }
 
 export function isImageGenConfigured(dataDir: string): boolean {
@@ -597,22 +605,47 @@ export async function synthesizeSpeechFromConfig(
   },
 ): Promise<{ buffer: Buffer; contentType: string; isFallback: false } | null> {
   const cfg = readVoiceConfig(dataDir);
-  if (!cfg || !cfg.tts?.endpoint?.trim()) {
+  if (!cfg) {
     return null;
   }
-  if (cfg.tts.enabled === false) {
+  if (cfg.tts?.enabled === false) {
     return null;
   }
-  const result = await synthesizeSpeechDirect(cfg, { ...opts, dataDir });
-  if (!result.ok) {
-    opts.onError?.(result.error);
-    if (process.env.VITEST !== 'true') {
-      // eslint-disable-next-line no-console
-      console.error('[rokbot-voice] TTS failed:', result.error);
+  const candidates: Array<NonNullable<VoiceFileConfig['tts']>> = [];
+  if (cfg.tts && cfg.tts.endpoint?.trim()) {
+    candidates.push(cfg.tts);
+  }
+  if (Array.isArray(cfg.ttsFallbacks)) {
+    for (const fb of cfg.ttsFallbacks) {
+      if (fb && fb.enabled !== false && fb.endpoint?.trim()) {
+        candidates.push(fb);
+      }
     }
+  }
+  if (candidates.length === 0) {
     return null;
   }
-  return { buffer: result.buffer, contentType: result.contentType, isFallback: false };
+  let lastError = 'TTS failed';
+  for (const ttsEntry of candidates) {
+    const candidateCfg: VoiceFileConfig = {
+      version: cfg.version,
+      enabled: cfg.enabled,
+      tts: ttsEntry,
+      selection: cfg.selection,
+    };
+    const result = await synthesizeSpeechDirect(candidateCfg, { ...opts, dataDir });
+    if (result.ok) {
+      return { buffer: result.buffer, contentType: result.contentType, isFallback: false };
+    }
+    lastError = result.error;
+    if (opts.signal?.aborted) break;
+  }
+  opts.onError?.(lastError);
+  if (process.env.VITEST !== 'true') {
+    // eslint-disable-next-line no-console
+    console.error('[rokbot-voice] TTS failed:', lastError);
+  }
+  return null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -630,6 +663,7 @@ export interface SpeechFileConfig {
   model?: string;
   language?: string;
   timeoutMs?: number;
+  fallbacks?: Array<Omit<SpeechFileConfig, 'fallbacks' | 'version'>>;
 }
 
 export function readSpeechConfig(dataDir: string): SpeechFileConfig | null {
@@ -999,23 +1033,42 @@ export async function transcribeAudio(
   },
 ): Promise<{ text: string; language?: string; provider: string } | null> {
   const cfg = readSpeechConfig(dataDir);
-  if (!cfg || cfg.enabled === false || !cfg.endpoint?.trim()) {
+  if (!cfg || cfg.enabled === false) {
     return null;
   }
-  const result = await transcribeAudioDirect(cfg, { ...opts, dataDir });
-  if (!result.ok) {
-    opts.onError?.(result.error);
-    if (process.env.VITEST !== 'true') {
-      // eslint-disable-next-line no-console
-      console.error('[rokbot-voice] STT failed:', result.error);
+  const candidates: SpeechFileConfig[] = [];
+  if (cfg.endpoint?.trim()) {
+    candidates.push(cfg);
+  }
+  if (Array.isArray(cfg.fallbacks)) {
+    for (const fb of cfg.fallbacks) {
+      if (fb && fb.enabled !== false && fb.endpoint?.trim()) {
+        candidates.push({ ...fb, version: cfg.version });
+      }
     }
+  }
+  if (candidates.length === 0) {
     return null;
   }
-  return {
-    text: result.text,
-    ...(result.language ? { language: result.language } : {}),
-    provider: result.provider,
-  };
+  let lastError = 'STT failed';
+  for (const candidateCfg of candidates) {
+    const result = await transcribeAudioDirect(candidateCfg, { ...opts, dataDir });
+    if (result.ok) {
+      return {
+        text: result.text,
+        ...(result.language ? { language: result.language } : {}),
+        provider: result.provider,
+      };
+    }
+    lastError = result.error;
+    if (opts.signal?.aborted) break;
+  }
+  opts.onError?.(lastError);
+  if (process.env.VITEST !== 'true') {
+    // eslint-disable-next-line no-console
+    console.error('[rokbot-voice] STT failed:', lastError);
+  }
+  return null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1765,6 +1818,7 @@ export interface WebServicesFileConfig {
   providers?: WebProviderConfig[];
   defaults?: {
     search?: string;
+    searchFallbacks?: string[];
     fetch?: string;
   };
   models?: Array<{ model: string; search?: string; fetch?: string }>;
@@ -2155,11 +2209,35 @@ export async function runWebSearch(
   error?: string;
 }> {
   const cfg = readWebServicesConfig(dataDir);
-  const provider = resolveWebProvider(cfg, 'search');
-  if (!provider) {
+  const primary = resolveWebProvider(cfg, 'search');
+  if (!primary) {
     return { ok: false, results: [], error: 'Web search is not configured in web-services.json' };
   }
-  return runWebSearchDirect(provider, query, maxResults, fetchImpl);
+  const ordered: WebProviderConfig[] = [primary];
+  const seen = new Set<string>([primary.id]);
+  const fallbackIds = Array.isArray(cfg?.defaults?.searchFallbacks) ? cfg!.defaults!.searchFallbacks! : [];
+  if (fallbackIds.length > 0 && Array.isArray(cfg?.providers)) {
+    for (const fid of fallbackIds) {
+      if (!fid || seen.has(fid)) continue;
+      const found = cfg.providers.find((p) => p && p.id === fid && p.enabled !== false && p.baseUrl);
+      if (found) {
+        seen.add(found.id);
+        ordered.push(found);
+      }
+    }
+  }
+  let lastRes: {
+    ok: boolean;
+    answer?: string;
+    results: Array<{ title: string; url: string; snippet: string }>;
+    error?: string;
+  } = { ok: false, results: [], error: 'Web search failed' };
+  for (const prov of ordered) {
+    const res = await runWebSearchDirect(prov, query, maxResults, fetchImpl);
+    if (res.ok) return res;
+    lastRes = res;
+  }
+  return lastRes;
 }
 
 async function assertSafePublicUrl(rawUrl: string, skipDns: boolean): Promise<URL> {

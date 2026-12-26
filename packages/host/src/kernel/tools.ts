@@ -93,6 +93,57 @@ const BOX_DISABLED_TOOLS = new Set([
   'CopyFromBox',
 ]);
 
+const EXTERNAL_VISION_EXCLUDE_RE =
+  /(?:generate|create|make|draw|paint|render|edit|modify|inpaint|outpaint|upscale|resize|crop|compress|convert|download|upload|save|delete|remove_bg|remove_background|search|find|list|fetch|capture|take_screenshot|box_screenshot|computer_observe|avatar|video|pdf|canvas)/i;
+
+const EXTERNAL_VISION_SCREENSHOT_ALLOW_RE =
+  /(?:analyze|analyse|understand|describe|inspect|read|ocr|diagnose|extract_text).*(?:screenshot|screen|image)/i;
+
+const EXTERNAL_VISION_NAME_PATTERNS = [
+  /(?:^|[_-])(?:understand|analy[sz]e|describe|inspect|recogni[sz]e|read|view|see|parse|explain|interpret|caption|query|ask|vision|vqa|ocr)[_-]?(?:image|img|photo|pic|picture|screenshot|visual)s?(?:$|[_-])/i,
+  /(?:^|[_-])(?:image|img|photo|pic|picture|screenshot|visual)[_-]?(?:understand(?:ing)?|analy[sz](?:e|is)|describ(?:e|ption)|inspect(?:ion)?|recogni[sz](?:e|tion)|read(?:er)?|view(?:er)?|parse|caption|vision|vqa|ocr|to[_-]?text)(?:$|[_-])/i,
+  /^(?:magpie[_-]?)?(?:vision|识图|看图|image[_-]?vision|vision[_-]?chat|vision[_-]?understand|extract_text_from_screenshot|diagnose_error_screenshot|understand_technical_diagram|analyze_data_visualization)$/i,
+];
+
+const EXTERNAL_VISION_ZH_RE = /(?:识图|看图|图片理解|图像识别|图像理解|图片分析|图像分析)/;
+
+const EXTERNAL_VISION_SOURCE_RE =
+  /(?:识图|看图|图像识别|图片理解|图像理解|图片分析|\bvision\b|\bimage[-_ ]?(?:understand(?:ing)?|analy[sz](?:e|is)|recogni(?:tion|ze)|reader|mcp)\b|magpie[-_ ]?vision)/i;
+
+const EXTERNAL_VISION_NON_INFERENCE_RE = /(?:list_models|status|health|config|settings|auth|login)/i;
+
+export function isRedundantExternalVisionTool(
+  tool: { name: string; description?: string },
+  source?: { id?: string; name?: string; description?: string },
+): boolean {
+  const toolName = String(tool?.name ?? '').trim();
+  if (!toolName) return false;
+
+  if (
+    EXTERNAL_VISION_EXCLUDE_RE.test(toolName) &&
+    !EXTERNAL_VISION_SCREENSHOT_ALLOW_RE.test(toolName)
+  ) {
+    return false;
+  }
+
+  if (EXTERNAL_VISION_ZH_RE.test(toolName)) {
+    return true;
+  }
+  for (const re of EXTERNAL_VISION_NAME_PATTERNS) {
+    if (re.test(toolName)) return true;
+  }
+
+  const srcHay = `${source?.id ?? ''} ${source?.name ?? ''}`;
+  if (srcHay.trim() && EXTERNAL_VISION_SOURCE_RE.test(srcHay)) {
+    const metaHay = `${toolName} ${tool?.description ?? ''}`;
+    if (!EXTERNAL_VISION_NON_INFERENCE_RE.test(metaHay)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function adaptToolSpecForExecutionEnv(spec: ToolSpec, caps: ResolvedExecutionCapabilities): ToolSpec {
   if (caps.hasContainerBox) return spec;
 
@@ -2048,7 +2099,10 @@ export class ToolRunner {
     this.hooks = { ...this.hooks, ...hooks };
   }
 
-  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string }): ToolSpec[] {
+  getToolsForAgent(
+    agentId: string,
+    opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean },
+  ): ToolSpec[] {
     const excludeDemo = process.env.ROKBOT_DEMO_LLM === '0' || this.hooks.isDemoLlmMode?.() === false;
     const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(
       opts?.conversationAgentId ?? agentId,
@@ -2094,6 +2148,16 @@ export class ToolRunner {
         ? this.connectors.listEnabledConnectorTools({ userId: targetUserId, role: targetRole })
         : this.connectors.listEnabledConnectorTools();
       for (const { connector, tool, qualifiedName } of connList) {
+        if (
+          opts?.modelSupportsVision === true &&
+          isRedundantExternalVisionTool(tool, {
+            id: connector.id,
+            name: connector.name,
+            description: typeof connector.description === 'string' ? connector.description : undefined,
+          })
+        ) {
+          continue;
+        }
         const explicitToolPerm =
           botPerms?.tools[qualifiedName] ??
           botPerms?.tools[`${connector.id}__${tool.name}`] ??
@@ -2117,6 +2181,12 @@ export class ToolRunner {
 
     const pluginEngine = getPluginEngine(this.db);
     for (const { pluginId, tool } of pluginEngine.listEnabledTools()) {
+      if (
+        opts?.modelSupportsVision === true &&
+        isRedundantExternalVisionTool(tool, { id: pluginId, name: pluginId })
+      ) {
+        continue;
+      }
       if (botPerms?.tools[tool.name] === 'deny') {
         continue;
       }
