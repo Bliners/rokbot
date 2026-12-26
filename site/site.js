@@ -52,6 +52,7 @@
     var mobileViewBtns = $$('[data-demo-mobile-view]');
     var resetBtn = $('#demoResetBtn');
     var detailToggleBtn = $('#demoToggleDetailBtn');
+    var settingsBtn = $('#demoSettingsBtn');
     var detailOpen = false;
     var userChoseViewport = false;
 
@@ -113,6 +114,7 @@
     scenarioBtns.forEach(function (btn) {
       btn.addEventListener('click', function () {
         var botId = btn.getAttribute('data-demo-scenario') || 'nova';
+        var action = btn.getAttribute('data-demo-action') || '';
         var wbMode = btn.getAttribute('data-demo-mode-target') || 'chat';
         scenarioBtns.forEach(function (x) {
           var on = x === btn;
@@ -122,12 +124,13 @@
         var payload = {
           type: 'rokbot-demo:select-scenario',
           bot: botId,
+          action: action,
           workspaceMode: wbMode,
-          mobileView: wbMode === 'workbench' ? 'chat' : 'chat'
+          mobileView: action === 'routines' ? 'detail' : 'chat'
         };
         postTo(desktopFrame, payload);
         postTo(mobileFrame, payload);
-        if (wbMode !== 'workbench') setMobilePillActive('chat');
+        if (wbMode !== 'workbench') setMobilePillActive(action === 'routines' ? 'detail' : 'chat');
       });
     });
 
@@ -146,12 +149,18 @@
       });
     }
 
+    if (settingsBtn) {
+      settingsBtn.addEventListener('click', function () {
+        postTo(desktopFrame, { type: 'rokbot-demo:trigger-action', action: 'settings-search' });
+      });
+    }
+
     if (resetBtn) {
       resetBtn.addEventListener('click', function () {
         postTo(desktopFrame, { type: 'rokbot-demo:reset' });
         postTo(mobileFrame, { type: 'rokbot-demo:reset' });
         scenarioBtns.forEach(function (x) {
-          var on = x.getAttribute('data-demo-scenario') === 'nova';
+          var on = x.getAttribute('data-demo-scenario') === 'nova' && !x.getAttribute('data-demo-action');
           x.classList.toggle('is-active', on);
           x.setAttribute('aria-selected', String(on));
         });

@@ -1134,7 +1134,13 @@ html[data-theme="dark"] .dl-status-pill.is-online { color: #34D399; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+}
+
+.live-demo-scenarios .showcase-tab {
+  height: 34px;
+  padding: 0 13px;
+  font-size: 13px;
 }
 
 .live-demo-reset {
@@ -1232,6 +1238,12 @@ html[data-theme="dark"] .dl-status-pill.is-online { color: #34D399; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.live-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .live-bar-btn {
   height: 24px;

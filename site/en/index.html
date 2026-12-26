@@ -171,15 +171,18 @@
     <section class="section" id="showcase">
       <div class="container container-wide">
         <div class="section-head reveal">
-          <h2>Live @rokbot/web-ui · Desktop &amp; Mobile Side-by-Side</h2>
-          <p>Powered directly by the real <code>@rokbot/web-ui</code> React app and styles running in-memory in your browser. Message a Bot, approve sandboxed commands, open interactive Canvas, expand voice transcripts, or hot-swap models — both panes stay live-synced.</p>
+          <h2>Live @rokbot/web-ui · RokBot 2.0 Side-by-Side</h2>
+          <p>Powered directly by the real <code>@rokbot/web-ui</code> React app running in-memory in your browser. Try <strong>Canvas Pin Annotations</strong>, <strong>Point &amp; Ask</strong>, <strong>Screen-Aware CallBar</strong>, <strong>CUA Emergency Stop</strong>, and <strong>Visual Routines</strong> — Desktop and Mobile stay live-synced.</p>
         </div>
 
         <div class="live-demo-toolbar reveal" id="rokbotLiveDemoToolbar">
           <div class="live-demo-scenarios" role="tablist" aria-label="Interactive scenarios">
-            <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-demo-scenario="nova">Multi-Bot &amp; Canvas</button>
-            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="atlas">Cloud PC &amp; Approval</button>
-            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="echo">Voice &amp; Routing</button>
+            <button class="showcase-tab is-active" type="button" role="tab" aria-selected="true" data-demo-scenario="nova">Bots &amp; Canvas</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="nova" data-demo-action="canvas-annotate">Canvas Pins</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="nova" data-demo-action="point-and-ask">Point &amp; Ask</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="echo" data-demo-action="call-bar">Screen CallBar</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="atlas" data-demo-action="cua-stop">CUA &amp; Approval</button>
+            <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="nova" data-demo-action="routines">Routines</button>
             <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="forge" data-demo-mode-target="workbench">Workbench</button>
             <button class="showcase-tab" type="button" role="tab" aria-selected="false" data-demo-scenario="squad">Group Chat</button>
             <button class="live-demo-reset" type="button" id="demoResetBtn" title="Reset demo workspace">Reset</button>
@@ -202,8 +205,11 @@
                 <span class="device-dot y"></span>
                 <span class="device-dot g"></span>
               </div>
-              <div class="live-desktop-url">rokbot://workspace · Live Web UI v0.1.31</div>
-              <button type="button" class="live-bar-btn" id="demoToggleDetailBtn">Details</button>
+              <div class="live-desktop-url">rokbot://workspace · RokBot 2.0 Live Web UI</div>
+              <div class="live-bar-actions">
+                <button type="button" class="live-bar-btn" id="demoSettingsBtn">Settings 2.0</button>
+                <button type="button" class="live-bar-btn" id="demoToggleDetailBtn">Details</button>
+              </div>
             </div>
             <div class="live-iframe-wrap live-desktop-wrap">
               <div class="live-iframe-loader" aria-hidden="true"><span></span>Loading real desktop workspace…</div>
