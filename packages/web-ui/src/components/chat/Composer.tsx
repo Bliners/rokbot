@@ -330,6 +330,8 @@ function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
 interface ComposerProps {
   agent: AgentSummary;
   compact?: boolean;
+  attachPopoverPlacement?: 'up' | 'down';
+  onAttachOpenChange?: (open: boolean) => void;
   placeholderOverride?: string;
   onBeforeSend?: () => void;
   onSent?: () => void;
@@ -350,6 +352,8 @@ export function mergeDictationDraft(base: string, spoken: string): string {
 export const Composer: React.FC<ComposerProps> = ({
   agent,
   compact = false,
+  attachPopoverPlacement = 'up',
+  onAttachOpenChange,
   placeholderOverride,
   onBeforeSend,
   onSent,
@@ -438,6 +442,10 @@ export const Composer: React.FC<ComposerProps> = ({
   });
 
   const [attachOpen, setAttachOpen] = useState(false);
+
+  useEffect(() => {
+    onAttachOpenChange?.(attachOpen);
+  }, [attachOpen, onAttachOpenChange]);
   const [caretPos, setCaretPos] = useState(draft.text.length);
   const [activeMenuIndex, setActiveMenuIndex] = useState(0);
   const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
@@ -2248,7 +2256,13 @@ export const Composer: React.FC<ComposerProps> = ({
           {attachOpen && (
             <div
               data-testid="composer-attach-popover"
-              className="rok-pop-glass rok-pop-spring absolute bottom-11 left-0 w-52 rounded-[16px] p-1.5 z-30 text-[13.5px] overflow-hidden"
+              className={`absolute ${
+                attachPopoverPlacement === 'down' ? 'top-11 left-0' : 'bottom-11 left-0'
+              } w-52 rounded-[16px] p-1.5 z-40 text-[13.5px] overflow-hidden ${
+                compact
+                  ? 'bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)]'
+                  : 'rok-pop-glass rok-pop-spring'
+              }`}
             >
               <button
                 type="button"

@@ -25,8 +25,8 @@ const MIN_HEIGHT = 480;
 export const TITLE_BAR_OVERLAY_HEIGHT = 44;
 export const POPOUT_WINDOW_WIDTH = 512;
 export const POPOUT_WINDOW_HEIGHT = 760;
-export const SPOTLIGHT_WINDOW_WIDTH = 707;
-export const SPOTLIGHT_WINDOW_HEIGHT = 474;
+export const SPOTLIGHT_WINDOW_WIDTH = 500;
+export const SPOTLIGHT_WINDOW_HEIGHT = 136;
 export const SPOTLIGHT_CARD_TOP_OFFSET = 24;
 
 export function getSurfaceBackgroundColor(isDark: boolean): string {

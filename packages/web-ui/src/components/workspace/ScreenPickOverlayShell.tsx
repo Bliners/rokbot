@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Mic } from 'lucide-react';
 import { bi } from '@/lib/i18n';
+import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
+import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import {
   getDesktopBridge,
   type ScreenPickOverlayState,
@@ -42,6 +44,8 @@ function makeDragRect(
  */
 export const ScreenPickOverlayShell: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
+  const agents = useRosterStore((s) => s.agents);
+  const loadAgents = useRosterStore((s) => s.loadAgents);
   const [state, setState] = useState<ScreenPickOverlayState>({
     active: true,
     voiceActive: false,
@@ -63,6 +67,9 @@ export const ScreenPickOverlayShell: React.FC = () => {
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.add('rok-transparent-shell');
+    }
+    if (agents.length === 0) {
+      void loadAgents().catch(() => undefined);
     }
     const bridge = getDesktopBridge();
     if (!bridge?.screenPick) return;
@@ -110,6 +117,9 @@ export const ScreenPickOverlayShell: React.FC = () => {
 
   const accent = state.bot?.color?.trim() || DEFAULT_ACCENT;
   const botName = state.bot?.name?.trim() || 'RokBot';
+  const matchedAgent = state.bot?.agentId
+    ? agents.find((a) => a.id === state.bot?.agentId)
+    : undefined;
 
   const dragRectLocal = useMemo(() => {
     if (!dragStart || !dragCurrent) return null;
@@ -317,39 +327,34 @@ export const ScreenPickOverlayShell: React.FC = () => {
         </div>
       )}
 
-      {/* Cursor follower badge with live Bot color & name */}
+      {/* Cursor follower badge with live Bot avatar & name */}
       {followerPos && (
         <div
           data-testid="screen-pick-cursor-badge"
           style={{ left: followerPos.left, top: followerPos.top }}
-          className="fixed pointer-events-none flex flex-col items-start gap-1 z-50"
+          className="fixed pointer-events-none flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-[#1C1C1F] text-white border border-white/15 shadow-md text-[11.5px] font-medium z-50"
         >
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-full bg-black/80 text-white shadow-lg text-[11px] font-medium backdrop-blur-sm">
-            {state.bot?.avatarUrl ? (
-              <img
-                src={state.bot.avatarUrl}
-                alt=""
-                className="w-4 h-4 rounded-full object-cover shrink-0"
-              />
-            ) : (
-              <span
-                className="w-3 h-3 rounded-full shrink-0 border border-white/60"
-                style={{ backgroundColor: accent }}
-              />
-            )}
-            <span className="max-w-[120px] truncate">{botName}</span>
-            {state.voiceActive && (
-              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-emerald-500/25 text-emerald-300 text-[10px]">
-                <Mic className="w-2.5 h-2.5" />
-                {bi('看屏', 'Live', lang)}
-              </span>
-            )}
-          </div>
-          <div className="px-2 py-0.5 rounded-full bg-black/65 text-white/90 text-[10px] whitespace-nowrap shadow">
-            {state.voiceActive
-              ? bi('点击区域发给通话 · Tab 切 Bot · Esc 退出', 'Click to show Bot · Tab switch · Esc cancel', lang)
-              : bi('点击选元素 · 拖动框选 · Tab 切 Bot · Esc 退出', 'Click/drag to pick · Tab switch Bot · Esc cancel', lang)}
-          </div>
+          <span className="shrink-0 flex items-center justify-center">
+            <RokBotLivingAvatar
+              id={state.bot?.agentId || 'screen-pick-bot'}
+              name={botName}
+              avatarColor={matchedAgent?.avatarColor ?? state.bot?.color ?? accent}
+              avatarShape={(matchedAgent as { avatarShape?: string } | undefined)?.avatarShape ?? state.bot?.avatarShape}
+              avatarStyle={(matchedAgent as { avatarStyle?: string } | undefined)?.avatarStyle ?? state.bot?.avatarStyle}
+              avatarUrl={matchedAgent?.avatarUrl ?? state.bot?.avatarUrl}
+              avatarDataUrl={matchedAgent?.avatarDataUrl ?? state.bot?.avatarDataUrl}
+              size={20}
+              livingState="idle"
+              idleAnimated={false}
+            />
+          </span>
+          <span className="max-w-[140px] truncate">{botName}</span>
+          {state.voiceActive && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-500/25 text-emerald-300 text-[10px]">
+              <Mic className="w-2.5 h-2.5" />
+              {bi('看屏', 'Live', lang)}
+            </span>
+          )}
         </div>
       )}
     </div>

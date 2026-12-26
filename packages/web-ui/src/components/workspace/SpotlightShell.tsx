@@ -26,11 +26,15 @@ import { LightboxModal } from '@/components/chat/LightboxModal';
 import { TranscriptList } from '@/components/chat/TranscriptList';
 
 const DRAG_THRESHOLD_PX = 4;
-const SPOTLIGHT_WIDTH = 648;
-const SPOTLIGHT_COMPACT_HEIGHT = 176;
-const SPOTLIGHT_WITH_PICKS_HEIGHT = 252;
-const SPOTLIGHT_PICKER_HEIGHT = 440;
-const SPOTLIGHT_CHAT_HEIGHT = 580;
+const SPOTLIGHT_WIDTH = 500;
+const SPOTLIGHT_COMPACT_HEIGHT = 136;
+const SPOTLIGHT_WITH_PICKS_HEIGHT = 216;
+const SPOTLIGHT_ATTACH_MENU_HEIGHT = 332;
+const SPOTLIGHT_ATTACH_WITH_PICKS_HEIGHT = 396;
+const SPOTLIGHT_PICKER_HEIGHT = 416;
+const SPOTLIGHT_CHAT_HEIGHT = 560;
+const SPOTLIGHT_LIGHTBOX_WIDTH = 880;
+const SPOTLIGHT_LIGHTBOX_HEIGHT = 640;
 const BOT_USAGE_STORAGE_KEY = 'rokbot.desktopMount.usage.v1';
 const EMPTY_ATTACHMENTS: never[] = [];
 
@@ -100,9 +104,11 @@ export const SpotlightShell: React.FC = () => {
   const selectAgent = useRosterStore((s) => s.selectAgent);
   const openChat = useChatStore((s) => s.openChat);
   const lightboxOpen = useUiStore((s) => Boolean(s.lightbox));
+  const closeLightbox = useUiStore((s) => s.closeLightbox);
 
   const [targetAgentId, setTargetAgentId] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [botQuery, setBotQuery] = useState('');
   const [activeBotIdx, setActiveBotIdx] = useState(0);
   const [pickModeActive, setPickModeActive] = useState(false);
@@ -130,10 +136,21 @@ export const SpotlightShell: React.FC = () => {
     targetAgentId ? s.draftByAgent[targetAgentId]?.attachments ?? EMPTY_ATTACHMENTS : EMPTY_ATTACHMENTS,
   );
 
-  const setIgnoreMouse = useCallback((ignore: boolean) => {
-    if (ignore && isDraggingRef.current) return;
-    void getDesktopBridge()?.spotlight?.setIgnoreMouse?.(ignore)?.catch?.(() => undefined);
-  }, []);
+  const setIgnoreMouse = useCallback(
+    (ignore: boolean) => {
+      if (ignore && (isDraggingRef.current || lightboxOpen || attachMenuOpen)) return;
+      void getDesktopBridge()?.spotlight?.setIgnoreMouse?.(ignore)?.catch?.(() => undefined);
+    },
+    [lightboxOpen, attachMenuOpen],
+  );
+
+  // Force the floating window interactive whenever the Lightbox viewer or `+` popover is open
+  // so wheel zoom, drag pan, backdrop click, and menu items always receive events cleanly.
+  useEffect(() => {
+    if (lightboxOpen || attachMenuOpen) {
+      void getDesktopBridge()?.spotlight?.setIgnoreMouse?.(false)?.catch?.(() => undefined);
+    }
+  }, [lightboxOpen, attachMenuOpen]);
 
   const focusComposerInput = useCallback(() => {
     requestAnimationFrame(() => {
@@ -246,11 +263,15 @@ export const SpotlightShell: React.FC = () => {
 
   const buildBotMeta = useCallback((agent: typeof selectedAgent): ScreenPickBotMeta | null => {
     if (!agent) return null;
+    const raw = agent as { avatarShape?: string; avatarStyle?: string; avatarDataUrl?: string | null };
     return {
       agentId: agent.id,
       name: agent.name,
       color: agent.avatarColor || undefined,
       avatarUrl: agent.avatarUrl || undefined,
+      avatarShape: raw.avatarShape || undefined,
+      avatarStyle: raw.avatarStyle || undefined,
+      avatarDataUrl: raw.avatarDataUrl || undefined,
     };
   }, []);
 
@@ -417,17 +438,25 @@ export const SpotlightShell: React.FC = () => {
     };
   }, [attachPickToAgent, clearTrackedPicks, cycleBot, detachPickById, focusComposerInput, selectAgent]);
 
-  // Dynamic height resizing (never clips picker!)
+  // Dynamic window sizing (never clips Bot picker, `+` menu, or Lightbox viewer)
   useEffect(() => {
+    if (lightboxOpen) {
+      void getDesktopBridge()?.spotlight?.resize?.(SPOTLIGHT_LIGHTBOX_WIDTH, SPOTLIGHT_LIGHTBOX_HEIGHT);
+      return;
+    }
     const nextH = chatExpanded
       ? SPOTLIGHT_CHAT_HEIGHT
       : pickerOpen
         ? SPOTLIGHT_PICKER_HEIGHT
-        : draftAttachments.length > 0
-          ? SPOTLIGHT_WITH_PICKS_HEIGHT
-          : SPOTLIGHT_COMPACT_HEIGHT;
+        : attachMenuOpen
+          ? draftAttachments.length > 0
+            ? SPOTLIGHT_ATTACH_WITH_PICKS_HEIGHT
+            : SPOTLIGHT_ATTACH_MENU_HEIGHT
+          : draftAttachments.length > 0
+            ? SPOTLIGHT_WITH_PICKS_HEIGHT
+            : SPOTLIGHT_COMPACT_HEIGHT;
     void getDesktopBridge()?.spotlight?.resize?.(SPOTLIGHT_WIDTH, nextH);
-  }, [pickerOpen, draftAttachments.length, chatExpanded]);
+  }, [lightboxOpen, pickerOpen, attachMenuOpen, draftAttachments.length, chatExpanded]);
 
   const dismissSpotlight = () => {
     setPickerOpen(false);
@@ -550,7 +579,9 @@ export const SpotlightShell: React.FC = () => {
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
-          if (pickerOpen) {
+          if (lightboxOpen) {
+            closeLightbox();
+          } else if (pickerOpen) {
             setPickerOpen(false);
             focusComposerInput();
           } else {
@@ -577,16 +608,16 @@ export const SpotlightShell: React.FC = () => {
         onPointerMove={handleCardPointerMove}
         onPointerUp={finishCardDrag}
         onPointerCancel={finishCardDrag}
-        className={`pointer-events-auto relative w-full max-w-[632px] ${
+        className={`pointer-events-auto relative w-full max-w-[484px] ${
           chatExpanded ? 'flex-1 min-h-0' : ''
-        } rounded-[20px] bg-[#FFFFFF] dark:bg-[#1C1C1F] text-[var(--rok-text-primary)] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] flex flex-col overflow-hidden ${
-          isDragging ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
+        } rounded-[20px] bg-[#FFFFFF] dark:bg-[#1C1C1F] text-[var(--rok-text-primary)] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] flex flex-col ${
+          !chatExpanded && attachMenuOpen ? 'overflow-visible' : 'overflow-hidden'
+        } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       >
         {/* Top Draggable Header & Quick Controls */}
         <div
           data-testid="spotlight-drag-handle"
-          className="h-11 px-3 border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0 bg-[var(--rok-bg-card)]"
+          className="h-11 px-3 rounded-t-[20px] border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0 bg-[var(--rok-bg-card)]"
         >
           <div className="flex items-center gap-1.5 min-w-0" data-no-drag="true">
             <button
@@ -644,7 +675,15 @@ export const SpotlightShell: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
+          <div className="flex items-center gap-1.5 shrink-0" data-no-drag="true">
+            {!chatExpanded && (
+              <span
+                data-testid="spotlight-header-hint"
+                className="text-[10.5px] text-[var(--rok-text-muted)] pointer-events-none whitespace-nowrap"
+              >
+                {bi('Tab 切 Bot · ↵ 发送 · Esc 关闭', 'Tab Bot · ↵ Send · Esc Close', lang)}
+              </span>
+            )}
             {chatExpanded && (
               <>
                 <button
@@ -817,11 +856,13 @@ export const SpotlightShell: React.FC = () => {
         {selectedAgent && (
           <div
             data-no-drag="true"
-            className="shrink-0 bg-[var(--rok-bg-paper)] border-t border-[var(--rok-border-subtle)] cursor-auto"
+            className="shrink-0 rounded-b-[20px] bg-[var(--rok-bg-paper)] border-t border-[var(--rok-border-subtle)] cursor-auto"
           >
             <Composer
               agent={selectedAgent}
               compact={true}
+              attachPopoverPlacement={chatExpanded ? 'up' : 'down'}
+              onAttachOpenChange={setAttachMenuOpen}
               onBeforeSend={handleBeforeSend}
               onSent={handleSent}
               onTabCycleBot={cycleBot}
@@ -832,9 +873,6 @@ export const SpotlightShell: React.FC = () => {
                   : bi(`悬停/框选屏幕，或直接问 ${selectedAgent.name}…`, `Point on screen or ask ${selectedAgent.name}…`, lang)
               }
             />
-            <div className="px-3.5 pb-2 -mt-1 flex items-center justify-end text-[10.5px] text-[var(--rok-text-muted)] pointer-events-none">
-              <span>{bi('Tab 切 Bot · ↵ 发送 · Esc 关闭', 'Tab Bot · ↵ Send · Esc Close', lang)}</span>
-            </div>
           </div>
         )}
       </div>

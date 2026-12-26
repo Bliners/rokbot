@@ -512,6 +512,9 @@ export interface ScreenPickBotMeta {
   name: string;
   color?: string;
   avatarUrl?: string;
+  avatarShape?: string;
+  avatarStyle?: string;
+  avatarDataUrl?: string;
 }
 
 export interface ScreenPickItem {
