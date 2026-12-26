@@ -38,8 +38,15 @@ import { ProviderPluginManager } from '../kernel/provider-plugins.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { OAuthQuotaService, QuotaHistoryRange } from '../kernel/oauth-quota.js';
 import type { ModelModality } from '@rokbot/protocol';
+import { classifyModelModality } from '../kernel/model-catalog.js';
+import {
+  createGoogleDecisionProvider,
+  createOpenAiModerationProvider,
+  createRerankDecisionProvider,
+  detectDecisionProviderKind,
+} from '../kernel/providers/index.js';
 import type { ModelRouter } from '../kernel/router.js';
-import type { FetchLike } from '../kernel/providers/types.js';
+import { ProviderError, type FetchLike } from '../kernel/providers/types.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import type { HostDatabase, UserRole } from '../storage/db.js';
 import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
@@ -232,20 +239,47 @@ function mapCanonicalProactiveMode(raw: unknown): 'inherit' | 'off' | 'task_only
   return 'inherit';
 }
 
-function readProactiveBotRow(db: HostDatabase, agentId: string) {
-  const row = db.db.prepare('SELECT * FROM proactive_configs WHERE agent_id = ?').get(agentId) as
-    | Record<string, unknown>
-    | undefined;
+function readProactiveBotRow(
+  db: HostDatabase,
+  agentId: string,
+  opts?: {
+    row?: Record<string, unknown> | null;
+    agent?: ReturnType<HostDatabase['getAgentRecord']>;
+    includeDegradation?: boolean;
+    history?: Array<{ agentId?: string; decision?: string; atMs?: number }>;
+  },
+) {
+  const row =
+    opts && 'row' in opts
+      ? opts.row ?? undefined
+      : (db.db.prepare('SELECT * FROM proactive_configs WHERE agent_id = ?').get(agentId) as
+          | Record<string, unknown>
+          | undefined);
   if (!row) return null;
   const mode = mapCanonicalProactiveMode(row.mode);
   const qhMode =
     row.quiet_hours_mode === 'custom' || row.quiet_hours_mode === 'off' ? row.quiet_hours_mode : 'inherit';
-  const ag = db.getAgentRecord(agentId);
   const cooldownMinutes = Number(row.cooldown_minutes ?? 60);
-  const hasOpenTasks = db.listAgentTasks(agentId).some((t) => t.status === 'in_progress' || t.status === 'for_review');
-  const degradation = ag
-    ? new ProactiveEngine(db).getBotDegradationState(agentId, ag.ownerUserId, cooldownMinutes, 1, Date.now(), hasOpenTasks)
-    : undefined;
+  let degradation: ReturnType<ProactiveEngine['getBotDegradationState']> | undefined;
+  if (opts?.includeDegradation !== false) {
+    const ag = opts && 'agent' in opts ? opts.agent ?? null : db.getAgentRecord(agentId);
+    if (ag) {
+      const hasOpenTasks = db.listAgentTasks(agentId).some((t) => t.status === 'in_progress' || t.status === 'for_review');
+      degradation = new ProactiveEngine(db).getBotDegradationState(
+        agentId,
+        ag.ownerUserId,
+        cooldownMinutes,
+        1,
+        Date.now(),
+        hasOpenTasks,
+        {
+          ...(opts?.history ? { history: opts.history } : {}),
+          agentCreatedAtMs: ag.createdAtMs,
+          configUpdatedAtMs: Number(row.updated_at_ms ?? 0),
+        },
+      );
+    }
+  }
   return {
     agentId,
     enabled: Boolean(row.enabled),
@@ -2023,12 +2057,24 @@ export async function handleAdminApi(
       ...ADMIN_DEFAULT_PROACTIVE_DEFAULTS,
       ...deps.db.getJsonScope<Partial<typeof ADMIN_DEFAULT_PROACTIVE_DEFAULTS>>(defaultsKey, {}),
     };
-    const history = deps.db
-      .getJsonScope<Record<string, unknown>[]>(`proactive_history:${auth.user.id}`, [])
-      .slice(0, 50);
+    const allHistory = deps.db.getJsonScope<Record<string, unknown>[]>(`proactive_history:${auth.user.id}`, []);
+    const history = allHistory.slice(0, 50);
+    const cfgRows = deps.db.db
+      .prepare(
+        `SELECT p.* FROM proactive_configs p
+         INNER JOIN agents a ON a.id = p.agent_id
+         WHERE a.owner_user_id = ?`,
+      )
+      .all(auth.user.id) as Record<string, unknown>[];
+    const cfgByAgent = new Map<string, Record<string, unknown>>();
+    for (const r of cfgRows) cfgByAgent.set(String(r.agent_id), r);
     const botConfigs: Record<string, unknown> = {};
     for (const ag of deps.db.listOwnedAgentRecords(auth.user.id)) {
-      const cfg = readProactiveBotRow(deps.db, ag.id);
+      const cfg = readProactiveBotRow(deps.db, ag.id, {
+        row: cfgByAgent.get(ag.id) ?? null,
+        agent: ag,
+        history: allHistory as Array<{ agentId?: string; decision?: string; atMs?: number }>,
+      });
       if (cfg) botConfigs[ag.id] = cfg;
     }
     sendJson(res, 200, {
@@ -2125,9 +2171,26 @@ export async function handleAdminApi(
       }
     }
     const agents = deps.db.listOwnedAgentRecords(auth.user.id);
+    const cfgRows = deps.db.db
+      .prepare(
+        `SELECT p.* FROM proactive_configs p
+         INNER JOIN agents a ON a.id = p.agent_id
+         WHERE a.owner_user_id = ?`,
+      )
+      .all(auth.user.id) as Record<string, unknown>[];
+    const cfgByAgent = new Map<string, Record<string, unknown>>();
+    for (const r of cfgRows) cfgByAgent.set(String(r.agent_id), r);
+    const allHistory = deps.db.getJsonScope<Array<{ agentId?: string; decision?: string; atMs?: number }>>(
+      `proactive_history:${auth.user.id}`,
+      [],
+    );
     const botsMap: Record<string, Record<string, unknown>> = {};
     for (const ag of agents) {
-      const cfg = readProactiveBotRow(deps.db, ag.id);
+      const cfg = readProactiveBotRow(deps.db, ag.id, {
+        row: cfgByAgent.get(ag.id) ?? null,
+        agent: ag,
+        history: allHistory,
+      });
       if (cfg) botsMap[ag.id] = cfg;
     }
     sendJson(res, 200, { ok: true, defaults, settings: defaults, bots: botsMap });
@@ -2522,9 +2585,10 @@ export async function handleAdminApi(
     const body = (await readJson(req, 512 * 1024)) as Record<string, unknown>;
     const updated = deps.router.updateConfig(body, Boolean(body.migrateLegacyRouting));
     const reloaded = deps.hotReloadConfig?.('models');
+    const omitCatalog = url.searchParams.get('omitCatalog') === '1';
     sendJson(res, 200, {
       ...updated,
-      syncedCatalogs: deps.router.getSyncedCatalogV2(),
+      ...(!omitCatalog ? { syncedCatalogs: deps.router.getSyncedCatalogV2() } : {}),
       pid: reloaded?.pid ?? process.pid,
       uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
     });
@@ -2667,10 +2731,14 @@ export async function handleAdminApi(
       ? deps.db.getModelConfigRow().config.providers.find((p) => p.id === providerId)
       : undefined;
     const apiKey =
-      (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : '') ||
-      storedProv?.apiKey ||
+      (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim().replace(/^bearer\s+/i, '').trim() : '') ||
+      (storedProv ? resolveActiveProviderCredentials(storedProv).apiKey : '') ||
       '';
     const extraHeaders: Record<string, string> = {};
+    if (cleanBase.toLowerCase().includes('openrouter.ai')) {
+      extraHeaders['HTTP-Referer'] = 'https://rokbot.dev';
+      extraHeaders['X-Title'] = 'RokBot';
+    }
     if (body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
       for (const [hk, hv] of Object.entries(body.headers as Record<string, unknown>)) {
         const k = hk.trim();
@@ -2755,7 +2823,7 @@ export async function handleAdminApi(
         `${baseNoV1}/v1/messages`,
         {
           'anthropic-version': '2023-06-01',
-          ...(apiKey ? { 'x-api-key': apiKey } : {}),
+          ...(apiKey ? { 'x-api-key': apiKey, ...(cleanBase.toLowerCase().includes('openrouter.ai') ? { Authorization: `Bearer ${apiKey}` } : {}) } : {}),
         },
         { model: probeModel, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] },
       ),
@@ -2790,15 +2858,26 @@ export async function handleAdminApi(
       ? deps.db.getModelConfigRow().config.providers.find((p) => p.id === providerId)
       : undefined;
     const apiKey =
-      (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : '') ||
-      storedProv?.apiKey ||
+      (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim().replace(/^bearer\s+/i, '').trim() : '') ||
+      (storedProv ? resolveActiveProviderCredentials(storedProv).apiKey : '') ||
       '';
     const extraHeaders: Record<string, string> = {};
+    if (cleanBase.toLowerCase().includes('openrouter.ai')) {
+      extraHeaders['HTTP-Referer'] = 'https://rokbot.dev';
+      extraHeaders['X-Title'] = 'RokBot';
+    }
     if (body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
       for (const [hk, hv] of Object.entries(body.headers as Record<string, unknown>)) {
         const k = hk.trim();
         const v = String(hv ?? '').trim();
         if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) extraHeaders[k] = v;
+      }
+    }
+    const mergedExtraEndpoints: Record<string, string> = { ...(storedProv?.extraEndpoints ?? {}) };
+    if (body.extraEndpoints && typeof body.extraEndpoints === 'object' && !Array.isArray(body.extraEndpoints)) {
+      for (const [ek, ev] of Object.entries(body.extraEndpoints as Record<string, unknown>)) {
+        const v = typeof ev === 'string' ? ev.trim() : '';
+        if (v) mergedExtraEndpoints[ek] = v;
       }
     }
     const rawModels = Array.isArray(body.models) ? body.models.map((m) => String(m ?? '').trim()).filter(Boolean) : [];
@@ -2807,6 +2886,69 @@ export async function handleAdminApi(
 
     const testOne = async (model: string) => {
       const t0 = Date.now();
+      const decisionKind = detectDecisionProviderKind(
+        {
+          apiFormat,
+          baseUrl: cleanBase,
+          oauthProviderId: storedProv?.oauthProviderId,
+          extraEndpoints: mergedExtraEndpoints,
+        },
+        model,
+      );
+      if (decisionKind !== 'chat-classifier' || classifyModelModality(model) === 'decision') {
+        if (decisionKind === 'google-decision' || decisionKind === 'openai-moderation' || decisionKind === 'rerank') {
+          const epOverride = mergedExtraEndpoints.decision;
+          const decisionProv =
+            decisionKind === 'google-decision'
+              ? createGoogleDecisionProvider(
+                  {
+                    id: providerId || 'inline-test',
+                    model,
+                    baseUrl: cleanBase,
+                    ...(apiKey ? { apiKey } : {}),
+                    ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
+                    ...(epOverride ? { endpointUrl: epOverride } : {}),
+                  },
+                  fetchFn,
+                )
+              : decisionKind === 'openai-moderation'
+                ? createOpenAiModerationProvider(
+                    {
+                      id: providerId || 'inline-test',
+                      model,
+                      baseUrl: cleanBase,
+                      ...(apiKey ? { apiKey } : {}),
+                      ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
+                      ...(epOverride ? { endpointUrl: epOverride } : {}),
+                    },
+                    fetchFn,
+                  )
+                : createRerankDecisionProvider(
+                    {
+                      id: providerId || 'inline-test',
+                      model,
+                      baseUrl: cleanBase,
+                      ...(apiKey ? { apiKey } : {}),
+                      ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
+                      ...(epOverride ? { endpointUrl: epOverride } : {}),
+                    },
+                    fetchFn,
+                  );
+          try {
+            await decisionProv.decide({
+              instruction: 'Connectivity check. Reply OK.',
+              input: 'Health check ping',
+              candidates: ['OK', 'FAIL'],
+              timeoutMs: 12_000,
+            });
+            return { model, ok: true, status: 200, latencyMs: Date.now() - t0 };
+          } catch (err) {
+            const st = err instanceof ProviderError && err.status !== null ? err.status : 0;
+            const msg = (err instanceof Error ? err.message : String(err)).replace(/\s+/g, ' ').trim().slice(0, 140);
+            return { model, ok: false, status: st, latencyMs: Date.now() - t0, error: msg || 'Decision check failed' };
+          }
+        }
+      }
       let targetUrl = `${cleanBase}/chat/completions`;
       let headers: Record<string, string> = { 'Content-Type': 'application/json', ...extraHeaders };
       let payload: unknown = { model, messages: [{ role: 'user', content: 'hi' }], max_tokens: 1, stream: false };
@@ -2817,7 +2959,12 @@ export async function handleAdminApi(
       } else if (apiFormat === 'anthropic') {
         targetUrl = `${baseNoV1}/v1/messages`;
         headers['anthropic-version'] = '2023-06-01';
-        if (apiKey) headers['x-api-key'] = apiKey;
+        if (apiKey) {
+          headers['x-api-key'] = apiKey;
+          if (cleanBase.toLowerCase().includes('openrouter.ai')) {
+            headers.Authorization = `Bearer ${apiKey}`;
+          }
+        }
         payload = { model, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] };
       } else if (apiKey) {
         headers.Authorization = `Bearer ${apiKey}`;
@@ -2974,6 +3121,10 @@ export async function handleAdminApi(
       sendJson(res, 200, { ok: false, error: '未配置 API Key，无法查询余额' });
       return true;
     }
+    if (/^https?:\/\//i.test(apiKey)) {
+      sendJson(res, 200, { ok: false, error: '当前 API Key 误填为网址，请点击编辑替换为有效密钥 (sk-or-v1-...)' });
+      return true;
+    }
     const cleanBase = provider.baseUrl.replace(/\/+$/, '');
     const creditsUrl = cleanBase.includes('openrouter.ai')
       ? `${getOriginOrCleanBase(cleanBase)}/api/v1/credits`
@@ -2989,8 +3140,22 @@ export async function handleAdminApi(
         signal: AbortSignal.timeout(8_000),
       });
       if (!r.ok) {
-        const txt = (await r.text().catch(() => '')).slice(0, 160);
-        sendJson(res, 200, { ok: false, status: r.status, error: txt || `HTTP ${r.status}` });
+        const rawTxt = await r.text().catch(() => '');
+        let errMsg = '';
+        if (rawTxt) {
+          try {
+            const parsedErr = JSON.parse(rawTxt) as { error?: { message?: unknown } | string; message?: unknown };
+            if (typeof parsedErr?.error === 'string') errMsg = parsedErr.error;
+            else if (parsedErr?.error && typeof parsedErr.error === 'object' && typeof parsedErr.error.message === 'string') {
+              errMsg = parsedErr.error.message;
+            } else if (typeof parsedErr?.message === 'string') {
+              errMsg = parsedErr.message;
+            }
+          } catch {
+            // fallback to plain snippet
+          }
+        }
+        sendJson(res, 200, { ok: false, status: r.status, error: (errMsg || rawTxt.slice(0, 160) || `HTTP ${r.status}`).slice(0, 200) });
         return true;
       }
       const j = (await r.json()) as {
@@ -3017,11 +3182,11 @@ export async function handleAdminApi(
   if (provApplyDefaultMatch && method === 'POST') {
     const providerId = decodeURIComponent(provApplyDefaultMatch[1]!);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-    const target = String(body.target ?? '').trim() as 'chat' | 'image' | 'video' | 'stt' | 'tts' | 'realtime';
+    const target = String(body.target ?? '').trim() as 'chat' | 'decision' | 'image' | 'video' | 'stt' | 'tts' | 'realtime';
     const model = String(body.model ?? '').trim();
     const displayName = typeof body.displayName === 'string' && body.displayName.trim() ? body.displayName.trim() : model;
     const voice = typeof body.voice === 'string' && body.voice.trim() ? body.voice.trim() : undefined;
-    if (!['chat', 'image', 'video', 'stt', 'tts', 'realtime'].includes(target)) {
+    if (!['chat', 'decision', 'image', 'video', 'stt', 'tts', 'realtime'].includes(target)) {
       throw badRequest(`invalid target: ${target}`);
     }
     if (!model) throw badRequest('model is required');
@@ -3068,6 +3233,56 @@ export async function handleAdminApi(
         model,
         profileId,
         config: modelResp.config,
+        pid: reloaded?.pid ?? process.pid,
+      });
+      return true;
+    }
+
+    if (target === 'decision') {
+      let profileId = '';
+      const synced = deps.router.getSyncedCatalogV2()[providerId]?.models ?? [];
+      const meta = synced.find((m) => m.id === model);
+      deps.router.addCustomCatalogModel(providerId, {
+        model,
+        modality: 'decision',
+        displayName: meta?.displayName || displayName,
+        enableProfile: false,
+      });
+      deps.db.mutateModelConfig((cfg) => {
+        let prof = cfg.profiles.find((pr) => pr.providerId === providerId && pr.model === model);
+        if (!prof) {
+          const ctx = meta?.contextWindowTokens ?? 128_000;
+          prof = {
+            id: `prof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            name: `${provider.name} · ${meta?.displayName || displayName}`,
+            providerId,
+            model,
+            efforts: ['default', 'low', 'medium', 'high'],
+            contextWindowTokens: ctx,
+            summaryThresholdTokens: Math.round(ctx * 0.75),
+          };
+          cfg.profiles.push(prof);
+        }
+        profileId = prof.id;
+        cfg.scenarioRoutes = {
+          ...(cfg.scenarioRoutes ?? {}),
+          decisionGate: {
+            profileId: prof.id,
+            effort: cfg.scenarioRoutes?.decisionGate?.effort ?? 'default',
+          },
+        };
+        return { config: cfg };
+      });
+      const reloaded = deps.hotReloadConfig?.('models');
+      const modelResp = deps.router.getPublicResponse(true);
+      sendJson(res, 200, {
+        ok: true,
+        target: 'decision',
+        providerId,
+        model,
+        profileId,
+        config: modelResp.config,
+        syncedCatalogs: deps.router.getSyncedCatalogV2(),
         pid: reloaded?.pid ?? process.pid,
       });
       return true;
