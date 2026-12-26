@@ -1583,6 +1583,54 @@ export class RokBotApi {
     return this.transport.rpc('handBackForeverBox', { id });
   }
 
+  async exportSharedBrowserState(
+    agentId: string,
+    allowedHosts: string[],
+  ): Promise<{
+    ok: boolean;
+    allowedHosts: string[];
+    cookies: Array<Record<string, unknown>>;
+    storage?: Array<Record<string, unknown>>;
+  }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      allowedHosts: string[];
+      cookies: Array<Record<string, unknown>>;
+      storage?: Array<Record<string, unknown>>;
+    }>({
+      method: 'POST',
+      path: `/local/agents/${encodeURIComponent(agentId)}/box/shared-browser/export`,
+      body: { allowedHosts },
+    });
+    return r.data;
+  }
+
+  async importSharedBrowserState(
+    agentId: string,
+    payload: {
+      allowedHosts: string[];
+      cookies: Array<Record<string, unknown>>;
+      storage?: Array<Record<string, unknown>>;
+    },
+  ): Promise<{
+    ok: boolean;
+    importedCookies?: number;
+    importedOrigins?: number;
+    allowedHosts?: string[];
+  }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      importedCookies?: number;
+      importedOrigins?: number;
+      allowedHosts?: string[];
+    }>({
+      method: 'POST',
+      path: `/local/agents/${encodeURIComponent(agentId)}/box/shared-browser/import`,
+      body: payload,
+    });
+    return r.data;
+  }
+
   // Automations, Workflows, Subagents, Agent Exchange
   getAgentAutomations(id: string): Promise<Array<AutomationSummary & { triggerType?: 'cron' | 'webhook' | 'event' | 'manual' | string; timeZone?: string; eventTrigger?: Record<string, unknown>; webhook?: { id: string } | null }>> {
     return this.transport.rpc('getAgentAutomations', { id });
