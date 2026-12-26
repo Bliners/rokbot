@@ -132,7 +132,7 @@ export const DesktopMountShell: React.FC = () => {
         ? CALL_PILL_WINDOW_SIZE
         : { width: COMPACT_ORB_WINDOW_SIZE, height: COMPACT_ORB_WINDOW_SIZE };
 
-    void bridge.desktopMount.setIgnoreMouse(false);
+    void bridge.desktopMount.setIgnoreMouse(true);
     void Promise.resolve(
       bridge.desktopMount.resize(target.width, target.height, { focusable: menuOpen }),
     )
@@ -347,7 +347,7 @@ export const DesktopMountShell: React.FC = () => {
         setGazeOffset({ x: Math.max(-4, Math.min(4, nx)), y: Math.max(-4, Math.min(4, ny)) });
       }}
       onPointerLeave={() => setGazeOffset({ x: 0, y: 0 })}
-      className={`h-screen w-screen bg-transparent select-none overflow-hidden flex ${outerAlignClass} ${paddingClass} ${
+      className={`h-screen w-screen bg-transparent pointer-events-none select-none overflow-hidden flex ${outerAlignClass} ${paddingClass} ${
         isDragging ? 'cursor-grabbing' : ''
       }`}
     >
@@ -359,6 +359,12 @@ export const DesktopMountShell: React.FC = () => {
           <button
             type="button"
             data-testid="desktop-mount-avatar-btn"
+            onMouseEnter={() => void getDesktopBridge()?.desktopMount?.setIgnoreMouse(false)}
+            onMouseLeave={() => {
+              if (!isDraggingRef.current && !menuOpen) {
+                void getDesktopBridge()?.desktopMount?.setIgnoreMouse(true);
+              }
+            }}
             title={bi(
               `${activeAgent?.name ?? 'RokBot'} · 左键指点快问，右键切换 Bot`,
               `${activeAgent?.name ?? 'RokBot'} · Click for Quick Ask, right-click to switch`,
@@ -375,7 +381,7 @@ export const DesktopMountShell: React.FC = () => {
               e.stopPropagation();
               setMenuOpen((v) => !v);
             }}
-            className={`relative flex items-center justify-center w-[84px] h-[84px] p-0 m-0 bg-transparent border-0 shadow-none outline-none focus:outline-none select-none shrink-0 ${
+            className={`pointer-events-auto relative flex items-center justify-center w-[84px] h-[84px] p-0 m-0 bg-transparent border-0 shadow-none outline-none focus:outline-none select-none shrink-0 ${
               isDragging ? 'cursor-grabbing' : 'cursor-pointer'
             }`}
           >
@@ -385,7 +391,7 @@ export const DesktopMountShell: React.FC = () => {
                   ? 'scale(1.05)'
                   : `translate(${gazeOffset.x.toFixed(1)}px, ${gazeOffset.y.toFixed(1)}px)`,
               }}
-              className={`inline-flex items-center justify-center [filter:drop-shadow(0_6px_12px_rgba(0,0,0,0.22))] transition-transform duration-150 ${
+              className={`inline-flex items-center justify-center transition-transform duration-150 ${
                 isDragging ? '' : 'hover:scale-105'
               }`}
             >
@@ -409,7 +415,15 @@ export const DesktopMountShell: React.FC = () => {
           </button>
 
           {isCallActive && !menuOpen && (
-            <div className="px-2.5 py-1.5 rounded-full bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.10] shadow-[0_6px_18px_rgba(0,0,0,0.16)] max-w-[140px]">
+            <div
+              onMouseEnter={() => void getDesktopBridge()?.desktopMount?.setIgnoreMouse(false)}
+              onMouseLeave={() => {
+                if (!isDraggingRef.current && !menuOpen) {
+                  void getDesktopBridge()?.desktopMount?.setIgnoreMouse(true);
+                }
+              }}
+              className="pointer-events-auto px-2.5 py-1.5 rounded-full bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.14] shadow-[0_2px_6px_rgba(0,0,0,0.08)] max-w-[140px]"
+            >
               <div className="text-[11px] font-medium text-[var(--rok-text-primary)] truncate">
                 {callState.agentName || activeAgent?.name || 'RokBot'}
               </div>
@@ -429,7 +443,13 @@ export const DesktopMountShell: React.FC = () => {
         {menuOpen && (
           <div
             data-testid="desktop-mount-menu"
-            className="w-[228px] rounded-[16px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.16),0_1px_4px_rgba(0,0,0,0.06)] p-1.5 flex flex-col gap-1 text-[12px]"
+            onMouseEnter={() => void getDesktopBridge()?.desktopMount?.setIgnoreMouse(false)}
+            onMouseLeave={() => {
+              if (!isDraggingRef.current && !menuOpen) {
+                void getDesktopBridge()?.desktopMount?.setIgnoreMouse(true);
+              }
+            }}
+            className="pointer-events-auto w-[228px] rounded-[16px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] p-1.5 flex flex-col gap-1 text-[12px]"
           >
             <div className="px-2 pt-1 pb-0.5 flex items-center justify-between text-[11px] font-medium text-[var(--rok-text-muted)]">
               <span>{bi('切换 Bot', 'Switch Bot', lang)}</span>

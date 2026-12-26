@@ -848,6 +848,7 @@ export interface RokBotDesktopBridge {
     getPrefs(): Promise<DesktopSpotlightPrefs>;
     setPrefs(patch: { shortcut?: string; cursorFollow?: boolean }): Promise<DesktopSpotlightPrefs>;
     resize?(width: number, height: number): Promise<void>;
+    setIgnoreMouse?(ignore: boolean): Promise<void>;
     dragStart?(): Promise<{ x: number; y: number } | void>;
     dragMove?(): void | Promise<{ x: number; y: number } | void>;
     dragEnd?(): Promise<void>;
@@ -878,8 +879,13 @@ export interface RokBotDesktopBridge {
     show(payload: Omit<FloatingApprovalState, 'visible'>): Promise<FloatingApprovalState>;
     hide(): Promise<FloatingApprovalState>;
     resolve(payload: FloatingApprovalResolvePayload): Promise<boolean>;
+    setIgnoreMouse?(ignore: boolean): Promise<void>;
     onStateChanged(cb: (state: FloatingApprovalState) => void): Unsub;
     onResolved(cb: (payload: FloatingApprovalResolvePayload) => void): Unsub;
+  };
+
+  cuaIndicator?: {
+    setIgnoreMouse?(ignore: boolean): Promise<void>;
   };
 
   sharedBrowser?: {

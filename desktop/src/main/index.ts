@@ -1038,12 +1038,50 @@ async function main(): Promise<void> {
       }
     },
     startTailcatForward: (link) => tailcat.startForward(link),
+    onTailcatTransportFailure: (reason) => tailcat.reportTransportFailure(reason),
     onAuthInvalid: (accountId) => {
       latestHostStreamOpen = false;
       broadcastToAllRenderers(IPC.HOST_AUTH_INVALID, accountId);
       syncTrayStatus();
     },
   });
+
+  let tailcatLinkRefreshInFlight: Promise<void> | null = null;
+  let lastTailcatLinkRefreshAt = 0;
+  const refreshTailcatLinkFromHost = async (opts?: {
+    force?: boolean;
+    minIntervalMs?: number;
+  }): Promise<void> => {
+    const minIntervalMs = opts?.minIntervalMs ?? 0;
+    const now = Date.now();
+    if (tailcatLinkRefreshInFlight) {
+      return await tailcatLinkRefreshInFlight;
+    }
+    if (minIntervalMs > 0 && now - lastTailcatLinkRefreshAt < minIntervalMs) {
+      return;
+    }
+    const task = (async (): Promise<void> => {
+      lastTailcatLinkRefreshAt = Date.now();
+      const current = await credentialStore.getActiveAccount();
+      if (!current || current.preferTailcat === false) return;
+      await hostBridge.discoverTailcatLink({ force: opts?.force ?? true }).catch(() => null);
+      const refreshed = await credentialStore.getActiveAccount();
+      if (!refreshed) return;
+      const nextLink = refreshed.tailcatLink ?? null;
+      const currentStatusLink = tailcat.getStatus().link ?? null;
+      if (nextLink !== currentStatusLink || (!nextLink && currentStatusLink)) {
+        await tailcat.syncAccount(refreshed).catch(() => undefined);
+      }
+    })();
+    tailcatLinkRefreshInFlight = task;
+    try {
+      await task;
+    } finally {
+      if (tailcatLinkRefreshInFlight === task) {
+        tailcatLinkRefreshInFlight = null;
+      }
+    }
+  };
 
   const relaunchDesktop = () => {
     isQuitting = true;
@@ -1990,6 +2028,7 @@ async function main(): Promise<void> {
       win.setAlwaysOnTop(true, 'pop-up-menu', 2);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
+    win.setIgnoreMouseEvents(true, { forward: true });
 
     spotlightWindow = win;
     attachWindowNavigationAndState(win);
@@ -2267,6 +2306,8 @@ async function main(): Promise<void> {
       resizable: false,
       skipTaskbar: true,
       hasShadow: false,
+      roundedCorners: false,
+      acceptFirstMouse: true,
       show: false,
       backgroundColor: '#00000000',
       ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
@@ -2281,6 +2322,7 @@ async function main(): Promise<void> {
       win.setAlwaysOnTop(true, 'pop-up-menu', 3);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
+    win.setIgnoreMouseEvents(true, { forward: true });
     floatingApprovalWindow = win;
     attachWindowNavigationAndState(win);
     win.on('closed', () => {
@@ -2374,8 +2416,8 @@ async function main(): Promise<void> {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
-    // Keep mouse events active in compact orb mode so hand cursor and first click/drag respond immediately.
-    win.setIgnoreMouseEvents(false);
+    // Pass transparent outer margins through to apps beneath; orb/pill/menu opt in on hover.
+    win.setIgnoreMouseEvents(true, { forward: true });
     void moveFloatingWindow;
     desktopMountWindow = win;
     attachWindowNavigationAndState(win);
@@ -2472,7 +2514,7 @@ async function main(): Promise<void> {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
-    win.setIgnoreMouseEvents(false);
+    win.setIgnoreMouseEvents(true, { forward: true });
     callBarWindow = win;
     attachWindowNavigationAndState(win);
     win.on('closed', () => {
@@ -2522,7 +2564,7 @@ async function main(): Promise<void> {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
-    win.setIgnoreMouseEvents(false);
+    win.setIgnoreMouseEvents(true, { forward: true });
     cuaIndicatorWindow = win;
     attachWindowNavigationAndState(win);
     win.on('closed', () => {
@@ -2870,6 +2912,9 @@ async function main(): Promise<void> {
       const account = await credentialStore.switchActive(id);
       await clearStableProxyCookies();
       await tailcat.syncAccount(account).catch(() => undefined);
+      if (account && account.preferTailcat !== false) {
+        void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 0 });
+      }
       currentAccountIsAdmin = account?.user?.role?.toLowerCase() === 'admin';
       resetAccountTrayState();
       installApplicationMenu(
@@ -3675,10 +3720,10 @@ async function main(): Promise<void> {
     liveVisionController.reset(callId ?? null);
   });
 
-  // Spotlight custom shortcut + cursor follow prefs + resize + drag
+  // Spotlight custom shortcut + cursor follow prefs + resize + click-through + drag
   secureIpc.handle(IPC.SPOTLIGHT_RESIZE, (_event, size?: { width?: number; height?: number }) => {
-    const nextW = Math.max(420, Math.min(720, Math.round(Number(size?.width ?? spotlightWidth) || 640)));
-    const nextH = Math.max(120, Math.min(520, Math.round(Number(size?.height ?? spotlightHeight) || 172)));
+    const nextW = Math.max(420, Math.min(760, Math.round(Number(size?.width ?? spotlightWidth) || 648)));
+    const nextH = Math.max(120, Math.min(680, Math.round(Number(size?.height ?? spotlightHeight) || 176)));
     spotlightWidth = nextW;
     spotlightHeight = nextH;
     if (!spotlightWindow || spotlightWindow.isDestroyed()) return;
@@ -3696,8 +3741,14 @@ async function main(): Promise<void> {
     const y = Math.max(area.y, Math.min(area.y + Math.max(0, area.height - nextH), bounds.y));
     spotlightWindow.setBounds({ x, y, width: nextW, height: nextH });
   });
+  secureIpc.handle(IPC.SPOTLIGHT_SET_IGNORE_MOUSE, (_event, ignore: boolean) => {
+    if (!spotlightWindow || spotlightWindow.isDestroyed()) return;
+    if (ignore && spotlightDragSession) return;
+    spotlightWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  });
   secureIpc.handle(IPC.SPOTLIGHT_DRAG_START, () => {
     if (!spotlightWindow || spotlightWindow.isDestroyed()) return;
+    spotlightWindow.setIgnoreMouseEvents(false);
     const cur = screen.getCursorScreenPoint();
     const bounds = spotlightWindow.getBounds();
     spotlightDragSession = {
@@ -3836,6 +3887,14 @@ async function main(): Promise<void> {
       return true;
     },
   );
+  secureIpc.handle(IPC.FLOATING_APPROVAL_SET_IGNORE_MOUSE, (_event, ignore: boolean) => {
+    if (!floatingApprovalWindow || floatingApprovalWindow.isDestroyed()) return;
+    floatingApprovalWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  });
+  secureIpc.handle(IPC.CUA_INDICATOR_SET_IGNORE_MOUSE, (_event, ignore: boolean) => {
+    if (!cuaIndicatorWindow || cuaIndicatorWindow.isDestroyed()) return;
+    cuaIndicatorWindow.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
+  });
   secureIpc.handle(IPC.SPOTLIGHT_GET_PREFS, async () => {
     const wayland = await probeWaylandGlobalShortcutsPortal(currentSpotlightShortcut);
     return {
@@ -4192,6 +4251,7 @@ async function main(): Promise<void> {
       await runtimeSettingsStore.setTailcatEnabled(enabled);
       const next = await tailcat.setEnabled(enabled);
       if (enabled) {
+        await refreshTailcatLinkFromHost({ force: true, minIntervalMs: 0 }).catch(() => undefined);
         const active = await credentialStore.getActiveAccount();
         await tailcat.syncAccount(active).catch(() => undefined);
       }
@@ -4206,12 +4266,20 @@ async function main(): Promise<void> {
     cuaRelay.reconnect();
     agyRemoteService.reconnect();
   });
+  tailcat.setOnUnhealthy(() => {
+    void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 15_000 });
+  });
 
   await pluginHost.reload();
   await tailcat.start();
   void credentialStore
     .getActiveAccount()
-    .then((active) => tailcat.syncAccount(active))
+    .then(async (active) => {
+      await tailcat.syncAccount(active);
+      if (active && active.preferTailcat !== false) {
+        void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 0 });
+      }
+    })
     .catch(() => undefined);
 
   // Multi-display bounds clamping via screen.getAllDisplays() on restore.
@@ -4592,7 +4660,14 @@ async function main(): Promise<void> {
     windowInactiveAtMs = 0;
     hostBridge.setForeground(true);
     if (inactiveMs >= 5 * 60_000 || (inactiveMs >= 30_000 && !hostBridge.isEventsStreamHealthy(20_000))) {
-      void tailcat.ensureHealthyOnWake().catch(() => undefined);
+      void tailcat
+        .ensureHealthyOnWake()
+        .then((ok) => {
+          if (!ok) {
+            void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 15_000 });
+          }
+        })
+        .catch(() => undefined);
     }
     notificationDecider.setWindowFocused(true);
     if (currentViewingAgentId) {
@@ -4785,7 +4860,14 @@ async function main(): Promise<void> {
   const handlePowerWake = () => {
     broadcastToAllRenderers(IPC.POWER_RESUME);
     hostBridge.restartStreams();
-    void tailcat.ensureHealthyOnWake().catch(() => undefined);
+    void tailcat
+      .ensureHealthyOnWake()
+      .then((ok) => {
+        if (!ok) {
+          void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 15_000 });
+        }
+      })
+      .catch(() => undefined);
     void credentialStore.getActiveAccount().then((acc) => {
       if (acc) {
         cuaRelay.reconnect();

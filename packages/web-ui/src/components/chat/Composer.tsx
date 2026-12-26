@@ -329,6 +329,12 @@ function readBlobAsArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
 
 interface ComposerProps {
   agent: AgentSummary;
+  compact?: boolean;
+  placeholderOverride?: string;
+  onBeforeSend?: () => void;
+  onSent?: () => void;
+  onTabCycleBot?: (delta: 1 | -1) => void;
+  onRemoveAttachment?: (attId: string) => void;
 }
 
 const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
@@ -341,7 +347,15 @@ export function mergeDictationDraft(base: string, spoken: string): string {
   return base.trim() ? `${base.trimEnd()} ${cleanSpoken}` : cleanSpoken;
 }
 
-export const Composer: React.FC<ComposerProps> = ({ agent }) => {
+export const Composer: React.FC<ComposerProps> = ({
+  agent,
+  compact = false,
+  placeholderOverride,
+  onBeforeSend,
+  onSent,
+  onTabCycleBot,
+  onRemoveAttachment,
+}) => {
   const lang = useSessionStore((s) => s.lang);
   const hostId = useSessionStore((s) => s.hostId);
   const draft = useChatStore((s) => s.draftByAgent[agent.id] ?? EMPTY_DRAFT);
@@ -498,8 +512,10 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     recordRecentSent(agent.id, draft.text);
     setGhostCompletion('');
     setDismissedGhostForText(null);
+    onBeforeSend?.();
     void sendMessage(agent.id);
-  }, [canSend, agent.id, draft.text, sendMessage]);
+    onSent?.();
+  }, [canSend, agent.id, draft.text, sendMessage, onBeforeSend, onSent]);
 
   const acceptGhostCompletion = useCallback(() => {
     if (!ghostCompletion) return;
@@ -1439,6 +1455,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   }, [draft.text, mentionQuery, slashQuery, emojiQuery, suggestions]);
 
   const showSuggestionsBar =
+    !compact &&
     composerFocused &&
     !suggestionsDismissed &&
     !suggestionsSuppressed &&
@@ -1587,7 +1604,9 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           void handleUploadFiles(e.dataTransfer.files);
         }
       }}
-      className={`mx-auto w-full max-w-[800px] px-4 sm:px-6 pb-3.5 pt-2 relative transition-colors ${
+      className={`mx-auto w-full ${
+        compact ? 'px-2.5 pb-2.5 pt-1.5' : 'max-w-[800px] px-4 sm:px-6 pb-3.5 pt-2'
+      } relative transition-colors ${
         dragOverComposer ? 'bg-[var(--rok-blue-accent)]/8 rounded-t-[20px]' : ''
       }`}
     >
@@ -2198,6 +2217,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                       URL.revokeObjectURL(vMeta.blobUrl);
                     }
                     removeDraftAttachment(agent.id, att.id);
+                    onRemoveAttachment?.(att.id);
                   }}
                   aria-label="Remove attachment"
                   className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer z-10 hover:bg-black"
@@ -2517,15 +2537,28 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
                 acceptGhostCompletion();
                 return;
               }
+              if (
+                !composing &&
+                onTabCycleBot &&
+                e.key === 'Tab' &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.altKey
+              ) {
+                e.preventDefault();
+                onTabCycleBot(e.shiftKey ? -1 : 1);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey && !composing) {
                 e.preventDefault();
                 if (canSend) handleSend();
               }
             }}
             placeholder={
-              agent.isGroup
+              placeholderOverride ??
+              (agent.isGroup
                 ? bi(`给 ${agent.name} 发消息 · @ 提及成员`, `Message ${agent.name} · @ to mention`, lang)
-                : bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang)
+                : bi(`给 ${agent.name} 发消息`, `Message ${agent.name}`, lang))
             }
             className={`relative z-10 w-full bg-transparent text-[15px] leading-[1.45] outline-none resize-none max-h-[240px] placeholder:text-[#8e8e93] block ${
               showExpandToggle ? 'pr-7' : ''

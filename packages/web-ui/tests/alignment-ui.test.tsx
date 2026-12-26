@@ -8,6 +8,7 @@ import {
   CanvasFeedbackCard,
   parseCanvasFeedbackPrompt,
 } from '../src/components/chat/CanvasFeedbackCard';
+import { stripScreenContextPrefix } from '../src/components/chat/TranscriptEntryCard';
 import { useChatStore } from '../src/stores/chat-store';
 import { useRosterStore } from '../src/stores/roster-store';
 import { useSessionStore } from '../src/stores/session-store';
@@ -108,16 +109,24 @@ describe('Grok Bot 1.15.1 alignment UI', () => {
     expect(overlayTabSwitch).toHaveBeenCalledWith(1);
   });
 
-  it('SpotlightShell cycles Bots with Tab, renders picks, uploads image, and expands inline chat', async () => {
+  it('SpotlightShell reuses formal Composer with voice, searchable Bot picker, real pick image attachment, and click-through', async () => {
     const setBot = vi.fn().mockResolvedValue(undefined);
     const stopPick = vi.fn().mockResolvedValue(undefined);
-    const uploadSpy = vi.spyOn(api, 'uploadAttachment').mockResolvedValue({ path: '/uploads/pick.png' });
+    const setIgnoreMouse = vi.fn().mockResolvedValue(undefined);
+    const uploadSpy = vi.spyOn(api, 'uploadAttachment').mockResolvedValue({ path: '/uploads/finder.png' });
     const sendSpy = vi.spyOn(api, 'sendPrompt').mockResolvedValue({ accepted: true });
     let pickedCb: ((payload: unknown) => void) | undefined;
+
+    useChatStore.setState({
+      draftByAgent: {},
+      optimisticByAgent: {},
+      entriesByAgent: {},
+    });
 
     installDesktopMock({
       spotlight: {
         resize: vi.fn().mockResolvedValue(undefined),
+        setIgnoreMouse,
         onFocusAgent: () => () => undefined,
       },
       screenPick: {
@@ -137,15 +146,30 @@ describe('Grok Bot 1.15.1 alignment UI', () => {
     });
 
     render(<SpotlightShell />);
-    const input = await screen.findByTestId('spotlight-prompt-input');
+    const input = await screen.findByTestId('composer-input');
+    expect(screen.getByTestId('composer-mic-btn')).toBeTruthy();
 
-    // Tab cycles from Alpha -> Beta and syncs screenPick overlay color
-    fireEvent.keyDown(input, { key: 'Tab' });
+    // Hover toggles click-through off/on
+    const card = screen.getByTestId('spotlight-card');
+    fireEvent.mouseEnter(card);
+    expect(setIgnoreMouse).toHaveBeenCalledWith(false);
+    fireEvent.mouseLeave(card);
+    expect(setIgnoreMouse).toHaveBeenCalledWith(true);
+
+    // Searchable inline Bot picker inside the card
+    fireEvent.click(screen.getByTestId('spotlight-agent-select'));
+    const searchInput = await screen.findByTestId('spotlight-agent-search');
+    fireEvent.change(searchInput, { target: { value: 'Beta' } });
+    const options = screen.getAllByRole('option');
+    expect(options.length).toBe(1);
+    expect(options[0]!.textContent).toContain('Beta');
+    fireEvent.keyDown(searchInput, { key: 'Enter' });
+
     await waitFor(() => {
       expect(setBot).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'bot-2', name: 'Beta' }));
     });
 
-    // Inject a screen pick and confirm thumbnail chip renders
+    // Inject a screen pick and confirm it uploads directly into Composer draft attachments
     pickedCb?.({
       mode: 'first',
       replaces: [],
@@ -154,44 +178,43 @@ describe('Grok Bot 1.15.1 alignment UI', () => {
         scope: 'area',
         displayId: '1',
         rect: { x: 10, y: 20, width: 200, height: 100 },
-        target: { appName: 'Finder', label: 'Files', windowFrame: { x: 0, y: 0, width: 800, height: 600 }, rect: { x: 10, y: 20, width: 200, height: 100 } },
+        target: { appName: 'Finder', windowTitle: 'Files', frame: { x: 0, y: 0, width: 800, height: 600 }, rect: { x: 10, y: 20, width: 200, height: 100 } },
         screenshot: { base64: 'AAA=', mimeType: 'image/png', width: 200, height: 100, filename: 'finder.png' },
         createdAtMs: 1,
       },
     });
-    expect(await screen.findByTestId('spotlight-pick-chip-pick-99')).toBeTruthy();
-
-    fireEvent.change(input, { target: { value: '这是什么？' } });
-    fireEvent.click(screen.getByTestId('spotlight-send-btn'));
 
     await waitFor(() => {
       expect(uploadSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ agentId: 'bot-2', filename: 'finder.png', bytesBase64: 'AAA=' }),
+        expect.objectContaining({ agentId: 'bot-2', bytesBase64: 'AAA=' }),
       );
+      const draft = useChatStore.getState().draftByAgent['bot-2'];
+      expect(draft?.attachments[0]?.status).toBe('ready');
+      expect(draft?.attachments[0]?.committedPath).toBe('/uploads/finder.png');
+    });
+
+    fireEvent.change(input, { target: { value: '这是什么？' } });
+    fireEvent.click(screen.getByTestId('composer-send-btn'));
+
+    await waitFor(() => {
       expect(sendSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           agentId: 'bot-2',
-          attachmentPaths: ['/uploads/pick.png'],
+          prompt: '这是什么？',
+          attachmentPaths: ['/uploads/finder.png'],
         }),
       );
       expect(stopPick).toHaveBeenCalled();
       expect(screen.getByTestId('spotlight-transcript')).toBeTruthy();
     });
 
-    // Regression: real protocol entries use kind='message' with string `content`
-    useChatStore.setState({
-      entriesByAgent: {
-        'bot-2': [
-          { id: 'u-1', seq: 1, kind: 'message', role: 'user', content: '这是什么？' },
-          { id: 'a-1', seq: 2, kind: 'message', role: 'assistant', content: '这是 Finder 窗口的文件列表。' },
-        ] as never,
-      },
-    });
-    await waitFor(() => {
-      const tx = screen.getByTestId('spotlight-transcript').textContent || '';
-      expect(tx).toContain('这是什么？');
-      expect(tx).toContain('这是 Finder 窗口的文件列表。');
-    });
+    // Verify legacy [Screen Context #1: ...] prefix is stripped cleanly on display
+    expect(
+      stripScreenContextPrefix('[Screen Context #1: ego lite — App Store Connect (1610x809)]\n帮我看看这里'),
+    ).toBe('帮我看看这里');
+    expect(
+      stripScreenContextPrefix('[Screen Context #1: ego lite — App Store Connect (1610x809)]'),
+    ).toBe('');
   });
 
   it('CallBarShell enables click-through when idle and disables on pointer enter', async () => {

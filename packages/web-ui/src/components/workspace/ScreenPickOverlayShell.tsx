@@ -219,7 +219,7 @@ export const ScreenPickOverlayShell: React.FC = () => {
       style={{
         boxShadow: state.voiceActive ? `inset 0 0 0 3px ${accent}` : undefined,
       }}
-      className="fixed inset-0 w-screen h-screen bg-black/[0.04] cursor-crosshair select-none overflow-hidden"
+      className="fixed inset-0 w-screen h-screen bg-transparent cursor-crosshair select-none overflow-hidden"
     >
       {/* Selected region boxes */}
       {state.selections.map((item) => {

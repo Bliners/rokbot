@@ -45,9 +45,13 @@ export const CuaIndicatorShell: React.FC = () => {
   return (
     <div
       data-testid="cua-indicator-shell"
-      className="h-screen w-screen bg-transparent flex items-center justify-center px-2 select-none overflow-hidden"
+      className="h-screen w-screen bg-transparent pointer-events-none flex items-center justify-center px-2 select-none overflow-hidden"
     >
-      <div className="flex items-center gap-2.5 pl-3 pr-2 py-1.5 rounded-full bg-[#16161A]/94 text-white border border-white/15 shadow-[0_14px_34px_rgba(0,0,0,0.34)] backdrop-blur-2xl max-w-[368px]">
+      <div
+        onMouseEnter={() => void getDesktopBridge()?.cuaIndicator?.setIgnoreMouse?.(false)}
+        onMouseLeave={() => void getDesktopBridge()?.cuaIndicator?.setIgnoreMouse?.(true)}
+        className="pointer-events-auto flex items-center gap-2.5 pl-3 pr-2 py-1.5 rounded-full bg-[#18181C] text-white border border-white/15 shadow-[0_2px_6px_rgba(0,0,0,0.12)] max-w-[368px]"
+      >
         <span className="relative flex h-2.5 w-2.5 shrink-0">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
           <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400" />

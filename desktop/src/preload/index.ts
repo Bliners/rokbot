@@ -641,6 +641,7 @@ const bridge: RokBotDesktopBridge = {
     getPrefs: () => ipcRenderer.invoke(IPC.SPOTLIGHT_GET_PREFS),
     setPrefs: (patch) => ipcRenderer.invoke(IPC.SPOTLIGHT_SET_PREFS, patch),
     resize: (width, height) => ipcRenderer.invoke(IPC.SPOTLIGHT_RESIZE, { width, height }),
+    setIgnoreMouse: (ignore) => ipcRenderer.invoke(IPC.SPOTLIGHT_SET_IGNORE_MOUSE, ignore),
     dragStart: () => ipcRenderer.invoke(IPC.SPOTLIGHT_DRAG_START),
     dragMove: () => {
       ipcRenderer.send(IPC.SPOTLIGHT_DRAG_MOVE);
@@ -681,8 +682,13 @@ const bridge: RokBotDesktopBridge = {
     show: (payload) => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_SHOW, payload),
     hide: () => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_HIDE),
     resolve: (payload) => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_RESOLVE, payload),
+    setIgnoreMouse: (ignore) => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_SET_IGNORE_MOUSE, ignore),
     onStateChanged: (cb) => addListener(floatingApprovalStateListeners, cb),
     onResolved: (cb) => addListener(floatingApprovalResolvedListeners, cb),
+  },
+
+  cuaIndicator: {
+    setIgnoreMouse: (ignore) => ipcRenderer.invoke(IPC.CUA_INDICATOR_SET_IGNORE_MOUSE, ignore),
   },
 
   sharedBrowser: {

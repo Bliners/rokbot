@@ -121,6 +121,7 @@ export const IPC = {
   SPOTLIGHT_GET_PREFS: 'rokbot:spotlight:get-prefs',
   SPOTLIGHT_SET_PREFS: 'rokbot:spotlight:set-prefs',
   SPOTLIGHT_RESIZE: 'rokbot:spotlight:resize',
+  SPOTLIGHT_SET_IGNORE_MOUSE: 'rokbot:spotlight:set-ignore-mouse',
   SPOTLIGHT_DRAG_START: 'rokbot:spotlight:drag-start',
   SPOTLIGHT_DRAG_MOVE: 'rokbot:spotlight:drag-move',
   SPOTLIGHT_DRAG_END: 'rokbot:spotlight:drag-end',
@@ -147,8 +148,11 @@ export const IPC = {
   FLOATING_APPROVAL_SHOW: 'rokbot:floating-approval:show',
   FLOATING_APPROVAL_HIDE: 'rokbot:floating-approval:hide',
   FLOATING_APPROVAL_RESOLVE: 'rokbot:floating-approval:resolve',
+  FLOATING_APPROVAL_SET_IGNORE_MOUSE: 'rokbot:floating-approval:set-ignore-mouse',
   FLOATING_APPROVAL_STATE_CHANGED: 'rokbot:floating-approval:state-changed',
   FLOATING_APPROVAL_RESOLVED: 'rokbot:floating-approval:resolved',
+
+  CUA_INDICATOR_SET_IGNORE_MOUSE: 'rokbot:cua-indicator:set-ignore-mouse',
 
   SHARED_BROWSER_OPEN_LOGIN: 'rokbot:shared-browser:open-login',
   SHARED_BROWSER_EXTRACT_COOKIES: 'rokbot:shared-browser:extract-cookies',

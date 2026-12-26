@@ -82,9 +82,13 @@ export const FloatingApprovalShell: React.FC = () => {
   return (
     <div
       data-testid="floating-approval-shell"
-      className="h-screen w-screen p-2.5 bg-transparent select-none flex items-start justify-end overflow-hidden"
+      className="h-screen w-screen p-2 bg-transparent pointer-events-none select-none flex items-start justify-end overflow-hidden"
     >
-      <div className="w-full rounded-[20px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.10] dark:border-white/[0.14] shadow-[0_14px_38px_rgba(0,0,0,0.26)] p-4 flex flex-col gap-3 text-[var(--rok-text-primary)]">
+      <div
+        onMouseEnter={() => void getDesktopBridge()?.floatingApproval?.setIgnoreMouse?.(false)}
+        onMouseLeave={() => void getDesktopBridge()?.floatingApproval?.setIgnoreMouse?.(true)}
+        className="pointer-events-auto w-full rounded-[20px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] p-4 flex flex-col gap-3 text-[var(--rok-text-primary)]"
+      >
         <div className="flex items-start gap-2.5">
           <div className="shrink-0">
             <RokBotLivingAvatar

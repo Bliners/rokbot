@@ -273,6 +273,13 @@ export function extractProseMirrorText(richText: unknown): string {
   return walk(node).trim();
 }
 
+const SCREEN_CONTEXT_PREFIX_RE = /^(?:\[Screen Context #\d+:[^\n]*\]\s*\n?)+/i;
+
+export function stripScreenContextPrefix(raw: string): string {
+  if (!raw || !raw.includes('[Screen Context #')) return raw;
+  return raw.replace(SCREEN_CONTEXT_PREFIX_RE, '').trimStart();
+}
+
 export interface CanvasPreviewTarget {
   id: string;
   title: string;
@@ -2144,6 +2151,10 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     isStreaming = Boolean(msg.isStreaming);
     textContent = msg.content || extractProseMirrorText(msg.richText);
   }
+  const displayUserText = isUser ? stripScreenContextPrefix(textContent) : textContent;
+  if (isUser && displayUserText !== textContent) {
+    textContent = displayUserText;
+  }
 
   const replyToId = (entry as { replyTo?: string }).replyTo;
   const quotedTarget =
@@ -2624,7 +2635,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
 
   const imageAtts = attachments.filter((a) => a.kind === 'image');
   const otherAtts = attachments.filter((a) => a.kind !== 'image');
-  const hasUserTextBubble = Boolean(editing || textContent);
+  const hasUserTextBubble = Boolean(editing || textContent.trim());
   const parsedCanvasFeedback = useMemo(
     () => (isUser && !editing && textContent ? parseCanvasFeedbackPrompt(textContent) : null),
     [isUser, editing, textContent],

@@ -281,7 +281,7 @@ export const CallBarShell: React.FC = () => {
   return (
     <div
       data-testid="call-bar-shell"
-      className={`h-screen w-screen bg-transparent flex ${stackDirectionClass} items-center gap-2 py-2 px-3 select-none overflow-hidden ${
+      className={`h-screen w-screen bg-transparent pointer-events-none flex ${stackDirectionClass} items-center gap-2 py-2 px-3 select-none overflow-hidden ${
         isDragging ? 'cursor-grabbing' : ''
       }`}
     >
@@ -299,7 +299,7 @@ export const CallBarShell: React.FC = () => {
         onPointerMove={handlePillPointerMove}
         onPointerUp={finishPillDrag}
         onPointerCancel={finishPillDrag}
-        className={`flex items-center gap-2 pl-2 pr-2.5 py-1.5 rounded-full bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.18)] shrink-0 ${
+        className={`pointer-events-auto flex items-center gap-2 pl-2 pr-2.5 py-1.5 rounded-full bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_6px_rgba(0,0,0,0.08)] shrink-0 ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
@@ -423,7 +423,7 @@ export const CallBarShell: React.FC = () => {
           onPointerEnter={() => {
             void getDesktopBridge()?.callBar?.setInteractive(true).catch(() => undefined);
           }}
-          className="w-[392px] h-[340px] rounded-[20px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_12px_34px_rgba(0,0,0,0.18)] flex flex-col overflow-hidden shrink-0"
+          className="pointer-events-auto w-[392px] h-[340px] rounded-[20px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] flex flex-col overflow-hidden shrink-0"
         >
           <div className="px-3.5 py-2 border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
