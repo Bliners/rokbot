@@ -55,8 +55,48 @@ export const CUA_TOOL_NAMES = [
   'cua_clipboard_read',
   'cua_clipboard_write',
   'cua_wait',
+  'cua_batch',
   'local_exec',
 ] as const;
+
+const CUA_BATCH_ALLOWED_TOOLS = new Set([
+  'cua_click',
+  'cua_mouse_move',
+  'cua_drag',
+  'cua_scroll',
+  'cua_type_text',
+  'cua_hotkey',
+  'cua_wait',
+  'cua_focus_window',
+  'cua_launch_app',
+]);
+
+export function computeScreenByteDiffRatio(
+  prevBase64: string,
+  nextBase64: string,
+  byteThreshold = 8,
+  samples = 1024,
+): number {
+  if (!prevBase64 && !nextBase64) return 0;
+  if (!prevBase64 || !nextBase64) return 1;
+  if (prevBase64 === nextBase64) return 0;
+  const prev = Buffer.from(prevBase64, 'base64');
+  const next = Buffer.from(nextBase64, 'base64');
+  if (prev.length === 0 && next.length === 0) return 0;
+  if (prev.length === 0 || next.length === 0) return 1;
+  const sizeDiff = Math.abs(prev.length - next.length) / Math.max(prev.length, next.length);
+  if (sizeDiff > 0.015) return Math.min(1, sizeDiff + 0.05);
+  const count = Math.max(16, Math.min(samples, prev.length, next.length));
+  const stepP = prev.length / count;
+  const stepN = next.length / count;
+  let changed = 0;
+  for (let i = 0; i < count; i++) {
+    const a = prev[Math.min(prev.length - 1, Math.floor(i * stepP))] ?? 0;
+    const b = next[Math.min(next.length - 1, Math.floor(i * stepN))] ?? 0;
+    if (Math.abs(a - b) > byteThreshold) changed += 1;
+  }
+  return changed / count;
+}
 
 export interface CuaWindowDescriptor {
   id: string;
@@ -401,6 +441,9 @@ function normalizeActionName(raw: string): string {
     exec: 'cua_local_exec',
     wait: 'cua_wait',
     cua_wait: 'cua_wait',
+    batch: 'cua_batch',
+    cua_batch: 'cua_batch',
+    computer_batch: 'cua_batch',
     computer_screenshot: 'cua_screenshot',
     computer_click: 'cua_click',
     computer_move: 'cua_mouse_move',
@@ -430,6 +473,7 @@ export class CuaDriver {
   private emergencyStopped = false;
   private runningCount = 0;
   private updatedAtMs = Date.now();
+  private activeTask: CuaDriverSnapshot['activeTask'];
   private readonly logs: CuaActionLogEntry[] = [];
   private activeAbortControllers = new Set<AbortController>();
   private readonly consumedHostApprovals = new Set<string>();
@@ -474,6 +518,7 @@ export class CuaDriver {
 
   async emergencyStop(reason = 'user-requested'): Promise<CuaDriverSnapshot> {
     this.emergencyStopped = true;
+    this.activeTask = undefined;
     this.abortInFlight();
     this.appendLog({
       id: `cua-${Date.now()}-stop`,
@@ -539,7 +584,17 @@ export class CuaDriver {
       displays,
       actionLogCount: this.logs.length,
       updatedAtMs: this.updatedAtMs,
+      ...(this.activeTask ? { activeTask: { ...this.activeTask } } : {}),
     };
+  }
+
+  private emitActiveTask(next: CuaDriverSnapshot['activeTask']): void {
+    this.activeTask = next;
+    this.updatedAtMs = Date.now();
+    if (!this.onStatusChange) return;
+    void this.getStatus()
+      .then((snap) => this.onStatusChange?.(snap))
+      .catch(() => undefined);
   }
 
   listPluginDescriptor() {
@@ -620,6 +675,17 @@ export class CuaDriver {
     const controller = new AbortController();
     this.activeAbortControllers.add(controller);
     this.runningCount += 1;
+    const isMetaRead = action === 'cua_displays' || action === 'cua_permissions';
+    if (!isMetaRead) {
+      this.emitActiveTask({
+        action,
+        summary:
+          typeof rawArgs.stepSummary === 'string' && rawArgs.stepSummary.trim()
+            ? rawArgs.stepSummary.trim().slice(0, 120)
+            : summarizeAction(action, rawArgs),
+        startedAtMs: startedAt,
+      });
+    }
 
     try {
       const result = await this.dispatchAction(action, rawArgs, controller.signal);
@@ -651,6 +717,9 @@ export class CuaDriver {
     } finally {
       this.runningCount = Math.max(0, this.runningCount - 1);
       this.activeAbortControllers.delete(controller);
+      if (this.runningCount === 0 && !isMetaRead) {
+        this.emitActiveTask(undefined);
+      }
     }
   }
 
@@ -922,6 +991,167 @@ export class CuaDriver {
         return { waitedMs: durationMs };
       }
 
+      case 'cua_batch': {
+        const rawSteps = args.steps;
+        if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+          throw new Error('cua_batch requires a non-empty steps array');
+        }
+        if (rawSteps.length > 20) {
+          throw new Error('cua_batch supports at most 20 steps per call');
+        }
+        const displays = await this.getDisplays();
+        const displayId = typeof args.displayId === 'string' ? args.displayId : undefined;
+        const display =
+          (displayId ? displays.find((d) => d.id === displayId) : undefined) ??
+          displays.find((d) => d.isPrimary) ??
+          displays[0] ??
+          DEFAULT_DISPLAY;
+        const finalFormat = args.format === 'jpeg' ? 'jpeg' : 'png';
+        const finalQuality =
+          typeof args.quality === 'number' && Number.isFinite(args.quality)
+            ? Math.min(100, Math.max(10, Math.round(args.quality)))
+            : 90;
+        const batchStartedAt = Date.now();
+        const batchSummary =
+          typeof args.stepSummary === 'string' && args.stepSummary.trim()
+            ? args.stepSummary.trim().slice(0, 120)
+            : `batch (${rawSteps.length} steps)`;
+
+        const stepResults: Array<{
+          index: number;
+          tool: string;
+          ok: boolean;
+          result?: Record<string, unknown>;
+          error?: string;
+          diffRatio?: number;
+        }> = [];
+        let stoppedReason: 'completed' | 'no_visible_change' | 'step_error' | 'aborted' = 'completed';
+        let stoppedAtStep: number | undefined;
+        let lastPreviewDataUrl: string | undefined;
+
+        for (let i = 0; i < rawSteps.length; i++) {
+          if (signal.aborted || this.emergencyStopped) {
+            stoppedReason = 'aborted';
+            stoppedAtStep = i;
+            break;
+          }
+          const rawStep = rawSteps[i] as Record<string, unknown> | null;
+          if (!rawStep || typeof rawStep !== 'object') {
+            stepResults.push({ index: i, tool: 'invalid', ok: false, error: 'Step must be an object' });
+            stoppedReason = 'step_error';
+            stoppedAtStep = i;
+            break;
+          }
+          const stepTool = normalizeActionName(String(rawStep.tool ?? ''));
+          if (!CUA_BATCH_ALLOWED_TOOLS.has(stepTool)) {
+            stepResults.push({
+              index: i,
+              tool: stepTool,
+              ok: false,
+              error: `Tool not allowed in cua_batch: ${stepTool}`,
+            });
+            stoppedReason = 'step_error';
+            stoppedAtStep = i;
+            break;
+          }
+          const stepArgs =
+            rawStep.args && typeof rawStep.args === 'object' && !Array.isArray(rawStep.args)
+              ? (rawStep.args as Record<string, unknown>)
+              : {};
+          const expectChange = rawStep.expectChange === true || rawStep.expect_change === true;
+          const delayMs =
+            typeof rawStep.delayMs === 'number' && Number.isFinite(rawStep.delayMs)
+              ? Math.min(5000, Math.max(0, Math.round(rawStep.delayMs)))
+              : 0;
+
+          this.emitActiveTask({
+            action: 'cua_batch',
+            summary: `${batchSummary} · ${i + 1}/${rawSteps.length} ${summarizeAction(stepTool, stepArgs)}`,
+            startedAtMs: batchStartedAt,
+            stepIndex: i + 1,
+            totalSteps: rawSteps.length,
+            ...(lastPreviewDataUrl ? { previewDataUrl: lastPreviewDataUrl } : {}),
+          });
+
+          let beforeBase64: string | undefined;
+          if (expectChange) {
+            const beforeShot = await this.adapter.captureScreen({ display, format: 'jpeg', quality: 65 });
+            beforeBase64 = beforeShot.base64;
+            lastPreviewDataUrl = `data:${beforeShot.mimeType};base64,${beforeShot.base64}`;
+          }
+
+          try {
+            const res = await this.dispatchAction(stepTool, stepArgs, signal);
+            if (delayMs > 0 && !signal.aborted) {
+              await this.dispatchAction('cua_wait', { durationMs: delayMs }, signal);
+            }
+            let diffRatio: number | undefined;
+            if (expectChange && beforeBase64 !== undefined) {
+              const afterShot = await this.adapter.captureScreen({ display, format: 'jpeg', quality: 65 });
+              lastPreviewDataUrl = `data:${afterShot.mimeType};base64,${afterShot.base64}`;
+              diffRatio = computeScreenByteDiffRatio(beforeBase64, afterShot.base64);
+              if (diffRatio <= 0.005) {
+                stepResults.push({ index: i, tool: stepTool, ok: true, result: res, diffRatio });
+                stoppedReason = 'no_visible_change';
+                stoppedAtStep = i;
+                break;
+              }
+            }
+            stepResults.push({
+              index: i,
+              tool: stepTool,
+              ok: true,
+              result: res,
+              ...(diffRatio !== undefined ? { diffRatio } : {}),
+            });
+          } catch (stepErr) {
+            stepResults.push({
+              index: i,
+              tool: stepTool,
+              ok: false,
+              error: stepErr instanceof Error ? stepErr.message : String(stepErr),
+            });
+            stoppedReason = signal.aborted || this.emergencyStopped ? 'aborted' : 'step_error';
+            stoppedAtStep = i;
+            break;
+          }
+        }
+
+        const finalShot = await this.adapter
+          .captureScreen({ display, format: finalFormat, quality: finalQuality })
+          .catch(() => null);
+        const finalDataUrl = finalShot ? `data:${finalShot.mimeType};base64,${finalShot.base64}` : undefined;
+        if (finalDataUrl) {
+          this.emitActiveTask({
+            action: 'cua_batch',
+            summary: batchSummary,
+            startedAtMs: batchStartedAt,
+            stepIndex: stepResults.length,
+            totalSteps: rawSteps.length,
+            previewDataUrl: finalDataUrl,
+          });
+        }
+        return {
+          ok: stoppedReason === 'completed',
+          executedSteps: stepResults.length,
+          totalSteps: rawSteps.length,
+          stoppedReason,
+          ...(stoppedAtStep !== undefined ? { stoppedAtStep } : {}),
+          stepResults,
+          ...(finalShot
+            ? {
+                screenshotBase64: finalShot.base64,
+                dataUrl: finalDataUrl,
+                mimeType: finalShot.mimeType,
+                width: finalShot.width,
+                height: finalShot.height,
+                scaleFactor: display.scaleFactor,
+                displayId: display.id,
+              }
+            : {}),
+        };
+      }
+
       default:
         throw new Error(`Unsupported CUA action: ${action}`);
     }
@@ -940,6 +1170,8 @@ function summarizeAction(action: string, args: Record<string, unknown>): string 
       return `hotkey ${Array.isArray(args.keys) ? args.keys.join('+') : String(args.key ?? '')}`;
     case 'cua_screenshot':
       return `screenshot ${String(args.displayId ?? 'primary')}`;
+    case 'cua_batch':
+      return `batch ${String(Array.isArray(args.steps) ? args.steps.length : 0)} steps`;
     default:
       return action;
   }

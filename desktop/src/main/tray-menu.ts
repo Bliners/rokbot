@@ -22,6 +22,8 @@ export interface TrayStateSnapshot {
   attentionBots?: TrayAttentionBot[];
   language?: TrayLanguage;
   isAdmin?: boolean;
+  desktopMountVisible?: boolean;
+  spotlightShortcut?: string;
 }
 
 export interface TrackedTrayAgent {
@@ -169,6 +171,7 @@ export interface TrayAndMenuDeps {
   updatingIconPath?: string;
   onShowWindow: () => void;
   onToggleSpotlight?: () => void;
+  onToggleDesktopMount?: () => void;
   onCheckForUpdates?: () => void;
   onMenuCommand: (cmd: DesktopMenuCommand) => void;
   onOpenAgent?: (agentId: string) => void;
@@ -213,6 +216,7 @@ export function buildTrayMenuTemplate(
     TrayAndMenuDeps,
     | 'onShowWindow'
     | 'onToggleSpotlight'
+    | 'onToggleDesktopMount'
     | 'onCheckForUpdates'
     | 'onMenuCommand'
     | 'onOpenAgent'
@@ -248,9 +252,21 @@ export function buildTrayMenuTemplate(
     { label: tMain('显示主窗口', 'Show Main Window', lang), click: () => deps.onShowWindow() },
     {
       label: tMain('快捷唤起 (Spotlight)', 'Spotlight', lang),
-      accelerator: 'CmdOrCtrl+Shift+Space',
+      accelerator: state.spotlightShortcut || 'CmdOrCtrl+Shift+Space',
       click: () => deps.onToggleSpotlight?.(),
     },
+    ...(deps.onToggleDesktopMount
+      ? [
+          {
+            label: state.desktopMountVisible
+              ? tMain('从桌面隐藏 Bot', 'Hide Bot from Desktop', lang)
+              : tMain('在桌面上显示 Bot', 'Show Bot on Desktop', lang),
+            type: 'checkbox' as const,
+            checked: Boolean(state.desktopMountVisible),
+            click: () => deps.onToggleDesktopMount?.(),
+          } as MenuItemConstructorOptions,
+        ]
+      : []),
     {
       label: tMain('新建对话', 'New Chat', lang),
       click: () => {

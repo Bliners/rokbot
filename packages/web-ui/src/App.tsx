@@ -7,6 +7,8 @@ import { useRosterStore } from '@/stores/roster-store';
 import { resetWorkspaceForAccountSwitch, useSessionStore } from '@/stores/session-store';
 import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import type { AgentSummary } from '@rokbot/protocol';
+import { DesktopMountShell } from '@/components/workspace/DesktopMountShell';
+import { CallBarShell } from '@/components/workspace/CallBarShell';
 
 const TITLE_PREFIX_SEPS = new Set([' ', '·', ':', '：', '-', '—']);
 
@@ -328,6 +330,10 @@ export const App: React.FC = () => {
   const boot = getBootSnapshot();
   const isSpotlightShell =
     searchParams?.get('spotlight') === '1' || boot?.windowRole === 'spotlight';
+  const isDesktopMountShell =
+    searchParams?.get('desktopMount') === '1' || boot?.windowRole === 'desktop-mount';
+  const isCallBarShell =
+    searchParams?.get('callBar') === '1' || boot?.windowRole === 'call-bar';
   const isPopoutShell =
     searchParams?.get('popout') === '1' || boot?.windowRole === 'popout';
   const popoutAgentId =
@@ -337,6 +343,10 @@ export const App: React.FC = () => {
     <>
       {route === 'login' || !authenticated ? (
         <LoginPage />
+      ) : isDesktopMountShell ? (
+        <DesktopMountShell />
+      ) : isCallBarShell ? (
+        <CallBarShell />
       ) : isSpotlightShell ? (
         <SpotlightShell />
       ) : isPopoutShell && popoutAgentId ? (

@@ -245,7 +245,7 @@ export interface DesktopBootSnapshot {
     openAtLogin: boolean;
   };
   activeAccountId?: string | null;
-  windowRole?: 'main' | 'popout' | 'spotlight';
+  windowRole?: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar';
   popoutAgentId?: string | null;
   justUpdated?: { fromVersion?: string; toVersion: string };
 }
@@ -350,6 +350,69 @@ export interface CuaActionLogEntry {
   error?: string | null;
 }
 
+export interface CuaActiveTaskSnapshot {
+  action: string;
+  summary: string;
+  startedAtMs: number;
+  stepIndex?: number;
+  totalSteps?: number;
+  previewDataUrl?: string;
+}
+
+export interface DesktopMountState {
+  visible: boolean;
+  agentId?: string;
+  x?: number;
+  y?: number;
+}
+
+export interface DesktopCallBarState {
+  visible: boolean;
+  agentId?: string;
+  agentName?: string;
+  phase?: 'idle' | 'connecting' | 'live' | 'ended' | 'failed';
+  activity?: 'quiet' | 'caller-speaking' | 'agent-thinking' | 'agent-speaking';
+  caption?: string;
+  muted?: boolean;
+  screenVisionEnabled?: boolean;
+  elapsedSec?: number;
+}
+
+export interface DesktopSpotlightPrefs {
+  shortcut: string;
+  cursorFollow: boolean;
+  waylandPortalStatus?: 'not_wayland' | 'available' | 'unavailable';
+  registered?: boolean;
+  error?: string;
+}
+
+export interface DesktopStagedAttachmentResult {
+  stageId: string;
+  size: number;
+  sha256: string;
+  filename: string;
+}
+
+export interface DesktopLiveVisionFrame {
+  ok: boolean;
+  images: string[];
+  note?: string;
+  skippedReason?: string;
+  frameCount: number;
+  capturedAtMs: number;
+}
+
+export interface DesktopSharedBrowserCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  sameSite?: 'Strict' | 'Lax' | 'None';
+  expires?: number;
+}
+
 export interface CuaDriverSnapshot {
   pluginId: 'cua-driver';
   enabled: boolean;
@@ -364,6 +427,7 @@ export interface CuaDriverSnapshot {
   displays: CuaDisplayDescriptor[];
   actionLogCount: number;
   updatedAtMs: number;
+  activeTask?: CuaActiveTaskSnapshot;
 }
 
 export interface DesktopCuaBridge {
@@ -587,6 +651,58 @@ export interface RokBotDesktopBridge {
   };
 
   cua?: DesktopCuaBridge;
+
+  attachments?: {
+    stageBlob(
+      blob: Blob | ArrayBuffer | Uint8Array,
+      filename: string,
+      mimeType?: string,
+    ): Promise<DesktopStagedAttachmentResult>;
+    readChunk(stageId: string, offset: number, length: number): Promise<Uint8Array>;
+    release(stageId: string): Promise<boolean>;
+  };
+
+  desktopMount?: {
+    getState(): Promise<DesktopMountState>;
+    show(agentId?: string): Promise<DesktopMountState>;
+    hide(): Promise<DesktopMountState>;
+    setIgnoreMouse(ignore: boolean): Promise<void>;
+    move(x: number, y: number): Promise<void>;
+    resize(width: number, height: number): Promise<void>;
+    setAgent(agentId: string): Promise<DesktopMountState>;
+    onStateChanged(cb: (state: DesktopMountState) => void): Unsub;
+  };
+
+  callBar?: {
+    getState(): Promise<DesktopCallBarState>;
+    show(state?: Partial<DesktopCallBarState>): Promise<DesktopCallBarState>;
+    hide(): Promise<DesktopCallBarState>;
+    updateState(patch: Partial<DesktopCallBarState>): Promise<DesktopCallBarState>;
+    setInteractive(interactive: boolean): Promise<void>;
+    sendAction(action: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision'): Promise<void>;
+    onStateChanged(cb: (state: DesktopCallBarState) => void): Unsub;
+    onAction(cb: (action: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision') => void): Unsub;
+  };
+
+  voice?: {
+    captureScreenFrame(params?: {
+      callId?: string;
+      includeContext?: boolean;
+      force?: boolean;
+    }): Promise<DesktopLiveVisionFrame>;
+    resetVisionSession(callId?: string): Promise<void>;
+  };
+
+  spotlight?: {
+    getPrefs(): Promise<DesktopSpotlightPrefs>;
+    setPrefs(patch: { shortcut?: string; cursorFollow?: boolean }): Promise<DesktopSpotlightPrefs>;
+  };
+
+  sharedBrowser?: {
+    openLogin(url: string): Promise<{ ok: boolean; url: string }>;
+    extractCookies(domains: string[]): Promise<{ ok: boolean; cookies: DesktopSharedBrowserCookie[] }>;
+    clearSession(): Promise<boolean>;
+  };
 
   codex: {
     status(): Promise<{ available: boolean; path?: string; version?: string }>;

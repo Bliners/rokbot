@@ -80,6 +80,38 @@ export const IPC = {
   WINDOW_HIDE_SPOTLIGHT: 'rokbot:window:hide-spotlight',
   WINDOW_SHOW_CONTEXT_MENU: 'rokbot:window:show-context-menu',
 
+  ATTACHMENT_STAGE_OPEN_PORT: 'rokbot:attachment:stage-open-port',
+  ATTACHMENT_STAGE_READ_CHUNK: 'rokbot:attachment:stage-read-chunk',
+  ATTACHMENT_STAGE_RELEASE: 'rokbot:attachment:stage-release',
+
+  DESKTOP_MOUNT_GET: 'rokbot:desktop-mount:get',
+  DESKTOP_MOUNT_SHOW: 'rokbot:desktop-mount:show',
+  DESKTOP_MOUNT_HIDE: 'rokbot:desktop-mount:hide',
+  DESKTOP_MOUNT_SET_IGNORE_MOUSE: 'rokbot:desktop-mount:set-ignore-mouse',
+  DESKTOP_MOUNT_MOVE: 'rokbot:desktop-mount:move',
+  DESKTOP_MOUNT_RESIZE: 'rokbot:desktop-mount:resize',
+  DESKTOP_MOUNT_SET_AGENT: 'rokbot:desktop-mount:set-agent',
+  DESKTOP_MOUNT_STATE_CHANGED: 'rokbot:desktop-mount:state-changed',
+
+  CALL_BAR_GET: 'rokbot:call-bar:get',
+  CALL_BAR_SHOW: 'rokbot:call-bar:show',
+  CALL_BAR_HIDE: 'rokbot:call-bar:hide',
+  CALL_BAR_SET_INTERACTIVE: 'rokbot:call-bar:set-interactive',
+  CALL_BAR_UPDATE_STATE: 'rokbot:call-bar:update-state',
+  CALL_BAR_ACTION: 'rokbot:call-bar:action',
+  CALL_BAR_STATE_CHANGED: 'rokbot:call-bar:state-changed',
+  CALL_BAR_ACTION_EVENT: 'rokbot:call-bar:action-event',
+
+  VOICE_CAPTURE_SCREEN_FRAME: 'rokbot:voice:capture-screen-frame',
+  VOICE_RESET_VISION_SESSION: 'rokbot:voice:reset-vision-session',
+
+  SPOTLIGHT_GET_PREFS: 'rokbot:spotlight:get-prefs',
+  SPOTLIGHT_SET_PREFS: 'rokbot:spotlight:set-prefs',
+
+  SHARED_BROWSER_OPEN_LOGIN: 'rokbot:shared-browser:open-login',
+  SHARED_BROWSER_EXTRACT_COOKIES: 'rokbot:shared-browser:extract-cookies',
+  SHARED_BROWSER_CLEAR: 'rokbot:shared-browser:clear',
+
   NAV_DEEP_LINK: 'rokbot:nav:deep-link',
   NAV_CONSUME_DEEP_LINK: 'rokbot:nav:consume-deep-link',
   NAV_MENU_COMMAND: 'rokbot:nav:menu-command',

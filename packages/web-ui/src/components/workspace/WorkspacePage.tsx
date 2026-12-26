@@ -61,6 +61,7 @@ export function mapDeepLinkAnchor(anchor: string): SettingsAnchor {
   if (a.includes('computer') || a.includes('desktop') || a.includes('execution')) return 'computers';
   if (a.includes('plugin') || a.includes('connector')) return 'connectors';
   if (a.includes('review')) return 'autoreview';
+  if (a.includes('vault') || a.includes('secret')) return 'vault';
   if (a.includes('appearance') || a.includes('notification') || a.includes('sound')) return 'appearance';
   if (a.includes('diagnostic')) return 'diagnostics';
   return 'account';
@@ -459,6 +460,20 @@ export const WorkspacePage: React.FC = () => {
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen(true);
+        return;
+      }
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
+        const activeTag = document.activeElement?.tagName.toLowerCase();
+        const rawSelection =
+          activeTag === 'input' || activeTag === 'textarea'
+            ? ''
+            : window.getSelection()?.toString().trim() ?? '';
+        e.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent('rokbot:focus-composer', {
+            detail: { quoteText: rawSelection || undefined },
+          }),
+        );
         return;
       }
       if (mod && e.key === ',') {

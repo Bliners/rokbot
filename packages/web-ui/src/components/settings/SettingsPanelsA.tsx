@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RokBotSelect } from '@/components/common/RokBotSelect';
+import { TimezonePicker } from '@/components/settings/TimezonePicker';
 import { HostModelPicker, type HostModelCatalogItem } from '@/components/common/HostModelPicker';
 import {
   displayModelName,
@@ -517,18 +518,16 @@ export const AccountSettingsPanel: React.FC = () => {
                 }
               />
             </div>
-            <RokBotSelect
-              size="sm"
+            <TimezonePicker
               disabled={autoTz}
+              lang={lang}
               value={hostSettings.userTimeZone || localTz}
-              options={Array.from(new Set([localTz, ...TIMEZONES])).map((tz) => ({ value: tz, label: tz }))}
               onChange={(val) =>
                 void updateHostSettings({
                   userTimeZoneOverride: true,
                   userTimeZone: val,
                 })
               }
-              className="w-full"
             />
           </div>
 

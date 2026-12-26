@@ -5,10 +5,13 @@ import {
   type DesktopAccount,
   type DesktopAppCommand,
   type DesktopBootSnapshot,
+  type DesktopCallBarState,
   type DesktopDeepLink,
   type DesktopMenuCommand,
+  type DesktopMountState,
   type DesktopNotificationPreferences,
   type DesktopPlatform,
+  type DesktopStagedAttachmentResult,
   type DesktopSwipeDirection,
   type DesktopUpdateInfo,
   type HostConnectionState,
@@ -63,6 +66,9 @@ const appCommandListeners = new Set<(cmd: DesktopAppCommand) => void>();
 const powerResumeListeners = new Set<() => void>();
 const cuaStatusListeners = new Set<(s: CuaDriverSnapshot) => void>();
 const workbenchEventListeners = new Set<(e: unknown) => void>();
+const desktopMountListeners = new Set<(s: DesktopMountState) => void>();
+const callBarStateListeners = new Set<(s: DesktopCallBarState) => void>();
+const callBarActionListeners = new Set<(a: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision') => void>();
 
 // Play notification sounds (built-in WAV base64 or custom audio data URL) in the renderer context.
 let sharedAudioCtx: AudioContext | null = null;
@@ -167,6 +173,21 @@ ipcRenderer.on(IPC.CUA_STATUS_CHANGED, (_event, status: CuaDriverSnapshot) => {
 ipcRenderer.on(IPC.WORKBENCH_EVENT, (_event, payload: unknown) => {
   for (const cb of workbenchEventListeners) cb(payload);
 });
+
+ipcRenderer.on(IPC.DESKTOP_MOUNT_STATE_CHANGED, (_event, state: DesktopMountState) => {
+  for (const cb of desktopMountListeners) cb(state);
+});
+
+ipcRenderer.on(IPC.CALL_BAR_STATE_CHANGED, (_event, state: DesktopCallBarState) => {
+  for (const cb of callBarStateListeners) cb(state);
+});
+
+ipcRenderer.on(
+  IPC.CALL_BAR_ACTION_EVENT,
+  (_event, action: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision') => {
+    for (const cb of callBarActionListeners) cb(action);
+  },
+);
 
 ipcRenderer.on(IPC.NOTIFY_SOUND_RENDERER_PLAY, (_event, payload: string) => {
   void playEncodedAudio(payload).catch(() => {});
@@ -410,6 +431,136 @@ const bridge: RokBotDesktopBridge = {
     emergencyStop: (reason) => ipcRenderer.invoke(IPC.CUA_EMERGENCY_STOP, reason),
     resetEmergencyStop: () => ipcRenderer.invoke(IPC.CUA_RESET_EMERGENCY_STOP),
     onStatusChanged: (cb) => addListener(cuaStatusListeners, cb),
+  },
+
+  attachments: {
+    stageBlob: async (blob, filename, mimeType) => {
+      const STAGE_CHUNK_BYTES = 1024 * 1024;
+      const isBlobLike = (v: Blob | ArrayBuffer | Uint8Array): v is Blob =>
+        typeof v === 'object' && v !== null && 'size' in v && typeof v.arrayBuffer === 'function';
+      const totalSize = isBlobLike(blob) ? blob.size : blob.byteLength;
+      const channel = new MessageChannel();
+      const { port1, port2 } = channel;
+      let resolveDone!: (res: DesktopStagedAttachmentResult) => void;
+      let rejectDone!: (err: Error) => void;
+      const donePromise = new Promise<DesktopStagedAttachmentResult>((resolve, reject) => {
+        resolveDone = resolve;
+        rejectDone = reject;
+      });
+      const ackWaiters = new Map<number, { resolve: () => void; reject: (err: Error) => void }>();
+      port1.onmessage = (evt) => {
+        const msg = evt.data as {
+          op?: string;
+          seq?: number;
+          stageId?: string;
+          size?: number;
+          sha256?: string;
+          filename?: string;
+          message?: string;
+        };
+        if (msg?.op === 'ack' && typeof msg.seq === 'number') {
+          const w = ackWaiters.get(msg.seq);
+          if (w) {
+            ackWaiters.delete(msg.seq);
+            w.resolve();
+          }
+        } else if (msg?.op === 'done' && msg.stageId) {
+          resolveDone({
+            stageId: msg.stageId,
+            size: msg.size ?? totalSize,
+            sha256: msg.sha256 ?? '',
+            filename: msg.filename ?? filename,
+          });
+          port1.close();
+        } else if (msg?.op === 'error') {
+          const err = new Error(msg.message || 'Attachment staging failed');
+          for (const w of ackWaiters.values()) w.reject(err);
+          ackWaiters.clear();
+          rejectDone(err);
+          port1.close();
+        }
+      };
+      port1.start();
+      ipcRenderer.postMessage(
+        IPC.ATTACHMENT_STAGE_OPEN_PORT,
+        { filename, mimeType, totalSize },
+        [port2],
+      );
+      try {
+        let offset = 0;
+        let seq = 0;
+        while (offset < totalSize) {
+          const end = Math.min(totalSize, offset + STAGE_CHUNK_BYTES);
+          let buf: ArrayBuffer;
+          if (isBlobLike(blob)) {
+            buf = await blob.slice(offset, end).arrayBuffer();
+          } else if (blob instanceof Uint8Array) {
+            buf = blob.slice(offset, end).buffer;
+          } else {
+            buf = blob.slice(offset, end);
+          }
+          seq += 1;
+          const mySeq = seq;
+          const ackP = new Promise<void>((resolve, reject) => {
+            ackWaiters.set(mySeq, { resolve, reject });
+          });
+          port1.postMessage({ op: 'chunk', seq: mySeq, bytes: buf }, [buf]);
+          await ackP;
+          offset = end;
+        }
+        port1.postMessage({ op: 'finish' });
+        return await donePromise;
+      } catch (err) {
+        try {
+          port1.postMessage({ op: 'abort' });
+        } catch {
+          // ignore
+        }
+        port1.close();
+        throw err;
+      }
+    },
+    readChunk: (stageId, offset, length) =>
+      ipcRenderer.invoke(IPC.ATTACHMENT_STAGE_READ_CHUNK, { stageId, offset, length }),
+    release: (stageId) => ipcRenderer.invoke(IPC.ATTACHMENT_STAGE_RELEASE, stageId),
+  },
+
+  desktopMount: {
+    getState: () => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_GET),
+    show: (agentId) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_SHOW, agentId),
+    hide: () => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_HIDE),
+    setIgnoreMouse: (ignore) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_SET_IGNORE_MOUSE, Boolean(ignore)),
+    move: (x, y) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_MOVE, { x, y }),
+    resize: (width, height) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_RESIZE, { width, height }),
+    setAgent: (agentId) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_SET_AGENT, agentId),
+    onStateChanged: (cb) => addListener(desktopMountListeners, cb),
+  },
+
+  callBar: {
+    getState: () => ipcRenderer.invoke(IPC.CALL_BAR_GET),
+    show: (state) => ipcRenderer.invoke(IPC.CALL_BAR_SHOW, state),
+    hide: () => ipcRenderer.invoke(IPC.CALL_BAR_HIDE),
+    updateState: (patch) => ipcRenderer.invoke(IPC.CALL_BAR_UPDATE_STATE, patch),
+    setInteractive: (interactive) => ipcRenderer.invoke(IPC.CALL_BAR_SET_INTERACTIVE, Boolean(interactive)),
+    sendAction: (action) => ipcRenderer.invoke(IPC.CALL_BAR_ACTION, action),
+    onStateChanged: (cb) => addListener(callBarStateListeners, cb),
+    onAction: (cb) => addListener(callBarActionListeners, cb),
+  },
+
+  voice: {
+    captureScreenFrame: (params) => ipcRenderer.invoke(IPC.VOICE_CAPTURE_SCREEN_FRAME, params),
+    resetVisionSession: (callId) => ipcRenderer.invoke(IPC.VOICE_RESET_VISION_SESSION, callId),
+  },
+
+  spotlight: {
+    getPrefs: () => ipcRenderer.invoke(IPC.SPOTLIGHT_GET_PREFS),
+    setPrefs: (patch) => ipcRenderer.invoke(IPC.SPOTLIGHT_SET_PREFS, patch),
+  },
+
+  sharedBrowser: {
+    openLogin: (url) => ipcRenderer.invoke(IPC.SHARED_BROWSER_OPEN_LOGIN, url),
+    extractCookies: (domains) => ipcRenderer.invoke(IPC.SHARED_BROWSER_EXTRACT_COOKIES, domains),
+    clearSession: () => ipcRenderer.invoke(IPC.SHARED_BROWSER_CLEAR),
   },
 
   codex: {

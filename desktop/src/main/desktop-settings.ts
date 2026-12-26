@@ -85,6 +85,13 @@ function parseThemeSource(raw: unknown): DesktopThemeSource | undefined {
   return raw === 'system' || raw === 'light' || raw === 'dark' ? raw : undefined;
 }
 
+export interface DesktopMountSavedPrefs {
+  enabled: boolean;
+  agentId?: string;
+  x?: number;
+  y?: number;
+}
+
 export class DesktopRuntimeSettingsStore {
   private readonly filePath: string;
   private prefs: DesktopRuntimePreferences;
@@ -92,6 +99,9 @@ export class DesktopRuntimeSettingsStore {
   private tailcatEnabled = true;
   private themeSource: DesktopThemeSource | undefined;
   private language: SupportedLocale | undefined;
+  private desktopMount: DesktopMountSavedPrefs = { enabled: false };
+  private spotlightShortcut: string | undefined;
+  private spotlightCursorFollow = false;
   private initialHardwareAccel: boolean;
 
   constructor(filePath: string) {
@@ -104,16 +114,36 @@ export class DesktopRuntimeSettingsStore {
         tailcatEnabled?: unknown;
         themeSource?: unknown;
         language?: unknown;
+        desktopMount?: unknown;
+        spotlightShortcut?: unknown;
+        spotlightCursorFollow?: unknown;
       };
       this.openAtLogin = typeof parsed.openAtLogin === 'boolean' ? parsed.openAtLogin : false;
       this.tailcatEnabled = typeof parsed.tailcatEnabled === 'boolean' ? parsed.tailcatEnabled : true;
       this.themeSource = parseThemeSource(parsed.themeSource);
       this.language = typeof parsed.language === 'string' && parsed.language.trim() ? normalizeLocaleCode(parsed.language) : undefined;
+      if (parsed.desktopMount && typeof parsed.desktopMount === 'object') {
+        const dm = parsed.desktopMount as Record<string, unknown>;
+        this.desktopMount = {
+          enabled: dm.enabled === true,
+          ...(typeof dm.agentId === 'string' && dm.agentId.trim() ? { agentId: dm.agentId.trim() } : {}),
+          ...(typeof dm.x === 'number' && Number.isFinite(dm.x) ? { x: Math.round(dm.x) } : {}),
+          ...(typeof dm.y === 'number' && Number.isFinite(dm.y) ? { y: Math.round(dm.y) } : {}),
+        };
+      }
+      this.spotlightShortcut =
+        typeof parsed.spotlightShortcut === 'string' && parsed.spotlightShortcut.trim()
+          ? parsed.spotlightShortcut.trim()
+          : undefined;
+      this.spotlightCursorFollow = parsed.spotlightCursorFollow === true;
     } catch {
       this.openAtLogin = false;
       this.tailcatEnabled = true;
       this.themeSource = undefined;
       this.language = undefined;
+      this.desktopMount = { enabled: false };
+      this.spotlightShortcut = undefined;
+      this.spotlightCursorFollow = false;
     }
     this.initialHardwareAccel = this.prefs.hardwareAccelerationEnabled;
   }
@@ -178,6 +208,45 @@ export class DesktopRuntimeSettingsStore {
     return this.themeSource;
   }
 
+  getDesktopMount(): DesktopMountSavedPrefs {
+    return { ...this.desktopMount };
+  }
+
+  async setDesktopMount(patch: Partial<DesktopMountSavedPrefs>): Promise<DesktopMountSavedPrefs> {
+    this.desktopMount = {
+      ...this.desktopMount,
+      ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+      ...(patch.agentId !== undefined ? { agentId: patch.agentId?.trim() || undefined } : {}),
+      ...(typeof patch.x === 'number' && Number.isFinite(patch.x) ? { x: Math.round(patch.x) } : {}),
+      ...(typeof patch.y === 'number' && Number.isFinite(patch.y) ? { y: Math.round(patch.y) } : {}),
+    };
+    await this.persist();
+    return { ...this.desktopMount };
+  }
+
+  getSpotlightShortcut(): string | undefined {
+    return this.spotlightShortcut;
+  }
+
+  getSpotlightCursorFollow(): boolean {
+    return this.spotlightCursorFollow;
+  }
+
+  async setSpotlightPrefs(patch: {
+    shortcut?: string;
+    cursorFollow?: boolean;
+  }): Promise<{ shortcut?: string; cursorFollow: boolean }> {
+    if (patch.shortcut !== undefined) {
+      const clean = patch.shortcut.trim();
+      this.spotlightShortcut = clean || undefined;
+    }
+    if (typeof patch.cursorFollow === 'boolean') {
+      this.spotlightCursorFollow = patch.cursorFollow;
+    }
+    await this.persist();
+    return { shortcut: this.spotlightShortcut, cursorFollow: this.spotlightCursorFollow };
+  }
+
   private async persist(): Promise<void> {
     await fs.mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
     const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
@@ -191,6 +260,9 @@ export class DesktopRuntimeSettingsStore {
           tailcatEnabled: this.tailcatEnabled,
           ...(this.themeSource ? { themeSource: this.themeSource } : {}),
           ...(this.language ? { language: this.language } : {}),
+          desktopMount: this.desktopMount,
+          ...(this.spotlightShortcut ? { spotlightShortcut: this.spotlightShortcut } : {}),
+          spotlightCursorFollow: this.spotlightCursorFollow,
         },
         null,
         2,

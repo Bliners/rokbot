@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ChevronDown,
+  Eye,
+  EyeOff,
   Maximize2,
   MessageSquareText,
   Mic,
@@ -12,6 +14,7 @@ import {
   RefreshCw,
   Send,
   Settings,
+  Square,
   ThumbsDown,
   ThumbsUp,
   Volume2,
@@ -19,6 +22,15 @@ import {
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
+import {
+  MicActivityMonitor,
+  VOICE_MAX_REDIAL_ATTEMPTS,
+  classifyMicError,
+  computeRedialDelayMs,
+  describeMicFault,
+  prewarmAudioContext,
+  type MicFaultKind,
+} from '@/lib/voice-diagnostics';
 import {
   ClientSilenceVad,
   VOICE_PCM_SAMPLE_RATE,
@@ -386,6 +398,20 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const [muted, setMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [micStatus, setMicStatus] = useState<'idle' | 'active' | 'denied' | 'unavailable'>('idle');
+  const [micFault, setMicFault] = useState<MicFaultKind | null>(null);
+  const [screenVisionEnabled, setScreenVisionEnabled] = useState(false);
+  const [cancellingTask, setCancellingTask] = useState(false);
+  const screenVisionEnabledRef = useRef(false);
+  screenVisionEnabledRef.current = screenVisionEnabled;
+  const webScreenStreamRef = useRef<MediaStream | null>(null);
+  const webScreenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const webScreenLastCaptureMsRef = useRef(0);
+  const micMonitorRef = useRef<MicActivityMonitor | null>(null);
+  const activeAgentForRun = agentId ? agents.find((a) => a.id === agentId) : undefined;
+  const isAgentRunning = Boolean(
+    activeAgentForRun &&
+      (activeAgentForRun.status === 'running' || (activeAgentForRun as { isRunning?: boolean }).isRunning),
+  );
   const [transcriptLines, setTranscriptLines] = useState<VoiceTranscriptLine[]>([]);
   const [streamingBotLine, setStreamingBotLine] = useState('');
   const [liveInput, setLiveInput] = useState('');
@@ -885,12 +911,23 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
     const setupMicCapture = async () => {
       if (cancelled || userEndedRef.current) return;
+      prewarmAudioContext();
       if (!navigator.mediaDevices?.getUserMedia) {
         setMicStatus('unavailable');
+        setMicFault('mic_unavailable');
         return;
       }
 
       cleanupMicNodes();
+      const monitor = new MicActivityMonitor({
+        onFault: (fault) => {
+          if (!cancelled && !userEndedRef.current) {
+            setMicFault(fault);
+          }
+        },
+      });
+      monitor.setMuted(mutedRef.current);
+      micMonitorRef.current = monitor;
       try {
         let stream: MediaStream;
         try {
@@ -915,6 +952,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           t.enabled = !mutedRef.current;
         });
         setMicStatus('active');
+        setMicFault(null);
 
         const ctx = ensureAudioContext();
         if (!ctx) return;
@@ -967,6 +1005,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
         const handleMicChunk = (rawChunk: Float32Array, sampleRate: number) => {
           if (cancelled || userEndedRef.current || mutedRef.current) return;
+          micMonitorRef.current?.recordPcm(rawChunk);
           const resampled = resampleFloat32To24kHz(rawChunk, sampleRate, VOICE_PCM_SAMPLE_RATE);
           const rms = computePcmRms(resampled);
           vad.processFrame(rms, Date.now());
@@ -1043,7 +1082,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         }
       } catch (err) {
         if (cancelled) return;
-        if (isMicPermissionDeniedError(err)) {
+        const fault = classifyMicError(err);
+        setMicFault(fault);
+        if (fault === 'mic_denied') {
           setMicStatus('denied');
         } else {
           setMicStatus('unavailable');
@@ -1138,6 +1179,15 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
               if (msg.type === 'session.created' && msg.session?.callId) {
                 callIdRef.current = msg.session.callId;
+              } else if (msg.type === 'voice.task_cancelled') {
+                setCancellingTask(false);
+                const ok = (msg as { cancelled?: boolean }).cancelled !== false;
+                pushToast(
+                  ok
+                    ? bi('已取消当前运行任务', 'Cancelled running task', lang)
+                    : bi('当前没有正在执行的任务', 'No running task to cancel', lang),
+                  ok ? 'success' : 'info',
+                );
               } else if (msg.type === 'input_audio_buffer.speech_started') {
                 triggerBargeIn();
                 setActivity('caller-speaking');
@@ -1233,7 +1283,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           ws.onerror = () => {
             if (cancelled || userEndedRef.current) return;
             setActivity('quiet');
-            if (reconnectAttempt < 2) {
+            if (reconnectAttempt < VOICE_MAX_REDIAL_ATTEMPTS) {
               setPhase('reconnecting');
               setReconnectAttempt((n) => n + 1);
             } else {
@@ -1244,7 +1294,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           ws.onclose = (ev) => {
             if (cancelled || userEndedRef.current) return;
             setActivity('quiet');
-            if (ev.code !== 1000 && reconnectAttempt < 2) {
+            if (ev.code !== 1000 && reconnectAttempt < VOICE_MAX_REDIAL_ATTEMPTS) {
               setPhase('reconnecting');
               setReconnectAttempt((n) => n + 1);
             } else if (phase !== 'failed') {
@@ -1254,7 +1304,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         })
         .catch((err) => {
           if (cancelled || userEndedRef.current) return;
-          if (reconnectAttempt < 2) {
+          if (reconnectAttempt < VOICE_MAX_REDIAL_ATTEMPTS) {
             setPhase('reconnecting');
             setReconnectAttempt((n) => n + 1);
           } else {
@@ -1269,7 +1319,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
     if (reconnectAttempt > 0) {
-      connectTimer = setTimeout(startSession, reconnectAttempt * 900);
+      connectTimer = setTimeout(startSession, computeRedialDelayMs(reconnectAttempt - 1));
     } else {
       startSession();
     }
@@ -1309,10 +1359,204 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     triggerBargeIn,
   ]);
 
+  // Periodic microphone stall/silence monitor while unmuted and live
+  useEffect(() => {
+    if (!agentId || phase !== 'live') return;
+    const timer = setInterval(() => {
+      micMonitorRef.current?.setMuted(mutedRef.current);
+      micMonitorRef.current?.check();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [agentId, phase]);
+
+  // Capture & send a live screen frame over the voice WS (`input_image.update`)
+  const pushLiveScreenFrame = useCallback(async (force = false) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const desktopVoice = getDesktopBridge()?.voice;
+    if (desktopVoice?.captureScreenFrame) {
+      try {
+        const res = await desktopVoice.captureScreenFrame({
+          callId: callIdRef.current || undefined,
+          includeContext: true,
+          force,
+        });
+        if (res.ok && (res.images.length > 0 || res.note)) {
+          ws.send(
+            JSON.stringify({
+              type: 'input_image.update',
+              ...(res.images[0] ? { image: res.images[0] } : {}),
+              ...(res.note ? { note: res.note } : {}),
+            }),
+          );
+        }
+      } catch {
+        // ignore screen capture errors
+      }
+      return;
+    }
+    const stream = webScreenStreamRef.current;
+    const video = webScreenVideoRef.current;
+    if (!stream || !video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    const now = Date.now();
+    if (!force && now - webScreenLastCaptureMsRef.current < 1000) return;
+    webScreenLastCaptureMsRef.current = now;
+    try {
+      const maxEdge = 1280;
+      const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      const c2d = canvas.getContext('2d');
+      if (!c2d) return;
+      c2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+      if (dataUrl.startsWith('data:image/jpeg;base64,')) {
+        ws.send(JSON.stringify({ type: 'input_image.update', image: dataUrl }));
+      }
+    } catch {
+      // ignore canvas export errors
+    }
+  }, []);
+
+  // Trigger a screen-vision frame whenever user begins speaking while enabled
+  useEffect(() => {
+    if (!screenVisionEnabled || activity !== 'caller-speaking' || phase !== 'live') return;
+    void pushLiveScreenFrame(false);
+  }, [screenVisionEnabled, activity, phase, pushLiveScreenFrame]);
+
+  const toggleScreenVision = useCallback(async () => {
+    if (screenVisionEnabledRef.current) {
+      setScreenVisionEnabled(false);
+      if (webScreenStreamRef.current) {
+        webScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+        webScreenStreamRef.current = null;
+      }
+      webScreenVideoRef.current = null;
+      void getDesktopBridge()?.voice?.resetVisionSession(callIdRef.current || undefined);
+      return;
+    }
+    const desktopVoice = getDesktopBridge()?.voice;
+    if (desktopVoice?.captureScreenFrame) {
+      setScreenVisionEnabled(true);
+      void desktopVoice.resetVisionSession(callIdRef.current || undefined);
+      await pushLiveScreenFrame(true);
+      pushToast(bi('已开启实时看屏幕', 'Live screen vision enabled', lang), 'info');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
+      pushToast(bi('当前浏览器不支持屏幕共享', 'Screen sharing is not supported here', lang), 'warning');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const video = document.createElement('video');
+      video.srcObject = stream;
+      video.muted = true;
+      await video.play();
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        setScreenVisionEnabled(false);
+        webScreenStreamRef.current = null;
+        webScreenVideoRef.current = null;
+      });
+      webScreenStreamRef.current = stream;
+      webScreenVideoRef.current = video;
+      setScreenVisionEnabled(true);
+      await pushLiveScreenFrame(true);
+      pushToast(bi('已开启实时看屏幕', 'Live screen vision enabled', lang), 'info');
+    } catch {
+      pushToast(bi('已取消屏幕共享', 'Screen sharing cancelled', lang), 'info');
+    }
+  }, [lang, pushLiveScreenFrame, pushToast]);
+
+  const handleCancelRunningTask = useCallback(() => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || cancellingTask) return;
+    setCancellingTask(true);
+    try {
+      ws.send(JSON.stringify({ type: 'voice.cancel_task', reason: 'caller_requested' }));
+    } catch {
+      setCancellingTask(false);
+    }
+  }, [cancellingTask]);
+
+  // Sync live call state to Desktop top floating CallBar
+  useEffect(() => {
+    const callBar = getDesktopBridge()?.callBar;
+    if (!callBar || !agentId || !agent) return;
+    const mappedPhase =
+      phase === 'live'
+        ? 'live'
+        : phase === 'connecting' || phase === 'reconnecting'
+          ? 'connecting'
+          : phase === 'failed'
+            ? 'failed'
+            : 'ended';
+    const captionText =
+      streamingBotLine ||
+      (transcriptLines.length > 0 ? transcriptLines[transcriptLines.length - 1]?.text : undefined);
+    void callBar
+      .show({
+        agentId,
+        agentName: agent.name,
+        phase: mappedPhase,
+        activity,
+        caption: captionText,
+        muted,
+        screenVisionEnabled,
+        elapsedSec,
+      })
+      .catch(() => undefined);
+    return () => {
+      if (userEndedRef.current) {
+        void callBar.hide().catch(() => undefined);
+      }
+    };
+  }, [agentId, agent, phase, activity, muted, screenVisionEnabled, elapsedSec, streamingBotLine, transcriptLines]);
+
+  useEffect(() => {
+    const callBar = getDesktopBridge()?.callBar;
+    if (!callBar || !agentId) return;
+    return callBar.onAction((action) => {
+      if (action === 'toggle-mute') {
+        const next = !mutedRef.current;
+        setMuted(next);
+        if (next) vadRef.current?.reset();
+        streamRef.current?.getAudioTracks().forEach((t) => {
+          t.enabled = !next;
+        });
+      } else if (action === 'toggle-vision') {
+        void toggleScreenVision();
+      } else if (action === 'hangup') {
+        userEndedRef.current = true;
+        try {
+          wsRef.current?.send(JSON.stringify({ type: 'session.close' }));
+        } catch {
+          // ignore
+        }
+        wsRef.current?.close(1000, 'User ended call from CallBar');
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+        if (webScreenStreamRef.current) {
+          webScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+          webScreenStreamRef.current = null;
+        }
+        void callBar.hide().catch(() => undefined);
+        setVoiceCallAgentId(null);
+      }
+    });
+  }, [agentId, setVoiceCallAgentId, toggleScreenVision]);
+
   if (!agentId || !agent) return null;
 
   const endCall = () => {
     userEndedRef.current = true;
+    if (webScreenStreamRef.current) {
+      webScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+      webScreenStreamRef.current = null;
+    }
+    webScreenVideoRef.current = null;
+    void getDesktopBridge()?.callBar?.hide().catch(() => undefined);
+    void getDesktopBridge()?.voice?.resetVisionSession(callIdRef.current || undefined);
     setPhase('ending');
     setMinimized(false);
     stopActiveAudio();
@@ -2062,6 +2306,51 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             </div>
           )}
 
+          {micFault && (
+            <div
+              data-testid="voice-mic-fault-banner"
+              className="mx-4 mb-2 px-3 py-2 rounded-[12px] bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-2 text-[11.5px]"
+            >
+              <div className="min-w-0">
+                <div className="font-medium text-amber-600 dark:text-amber-400 truncate">
+                  {describeMicFault(micFault, lang).title}
+                </div>
+                <div className="text-[10.5px] text-[var(--rok-text-muted)] line-clamp-2">
+                  {describeMicFault(micFault, lang).hint}
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="voice-mic-retry-btn"
+                onClick={() => {
+                  setMicFault(null);
+                  void startMicRef.current?.();
+                }}
+                className="h-6 px-2.5 rounded-full bg-amber-500 text-white text-[10.5px] font-medium shrink-0 cursor-pointer"
+              >
+                {bi('重试', 'Retry', lang)}
+              </button>
+            </div>
+          )}
+
+          {isAgentRunning && phase === 'live' && (
+            <div className="mx-4 mb-2 px-3 py-1.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[11.5px]">
+              <span className="text-[var(--rok-text-secondary)] truncate">
+                {bi('Bot 正在执行后台任务…', 'Bot has an active task…', lang)}
+              </span>
+              <button
+                type="button"
+                data-testid="voice-cancel-task-btn"
+                disabled={cancellingTask}
+                onClick={handleCancelRunningTask}
+                className="h-6 px-2.5 rounded-full bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] border border-[var(--rok-danger)]/25 inline-flex items-center gap-1 text-[10.5px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Square className="w-2.5 h-2.5 fill-current" />
+                {bi('取消任务', 'Cancel task', lang)}
+              </button>
+            </div>
+          )}
+
           {phase === 'failed' && (
             <div className="mx-4 mb-2.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-danger)]/10 border border-[var(--rok-danger)]/25 flex items-center justify-between text-[12px]">
               <span className="text-[var(--rok-danger)] font-medium">
@@ -2148,6 +2437,30 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               }`}
             >
               {speakerMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              data-testid="voice-call-vision-btn"
+              aria-pressed={screenVisionEnabled}
+              onClick={() => void toggleScreenVision()}
+              aria-label={
+                screenVisionEnabled
+                  ? bi('关闭实时看屏幕', 'Disable live screen vision', lang)
+                  : bi('实时看屏幕', 'Live screen vision', lang)
+              }
+              title={
+                screenVisionEnabled
+                  ? bi('关闭实时看屏幕（开口自动推帧）', 'Disable live screen vision', lang)
+                  : bi('开启实时看屏幕（开口自动推帧）', 'Enable live screen vision (frames on speech)', lang)
+              }
+              className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
+                screenVisionEnabled
+                  ? 'bg-[var(--rok-blue-accent)] text-white'
+                  : 'bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]/60'
+              }`}
+            >
+              {screenVisionEnabled ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
             </button>
 
             <button

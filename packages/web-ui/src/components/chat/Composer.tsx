@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import type { AgentSummary, SuggestionsResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import { prewarmAudioContext } from '@/lib/voice-diagnostics';
 import {
   COMPOSER_FOCUS_EVENT,
   focusInputElement,
@@ -41,7 +42,7 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import type { AgentDraft } from '@/storage/local-cache';
 import { api } from '@/transport';
-import { getDroppedFilePath } from '@/transport/desktop-bridge';
+import { getDesktopBridge, getDroppedFilePath } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
@@ -559,8 +560,21 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
   }, [agent.id]);
 
   useEffect(() => {
-    const onFocusComposer = () => {
-      if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) return;
+    const onFocusComposer = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ quoteText?: string }>).detail;
+      const quoteText = typeof detail?.quoteText === 'string' ? detail.quoteText.trim() : '';
+      if (quoteText) {
+        const quoted = quoteText
+          .split('\n')
+          .map((line) => `> ${line}`)
+          .join('\n');
+        const current = useChatStore.getState().draftByAgent[agent.id]?.text ?? '';
+        const nextText = current.trim() ? `${current}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+        useChatStore.getState().setDraftText(agent.id, nextText);
+      } else if (!isDesktopFocusEnvironment() || hasBlockingModalOpen()) {
+        return;
+      }
+      if (hasBlockingModalOpen()) return;
       requestAnimationFrame(() => {
         if (!hasBlockingModalOpen()) {
           suppressNextFocusRestoreRef.current = true;
@@ -573,7 +587,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
     };
     window.addEventListener(COMPOSER_FOCUS_EVENT, onFocusComposer);
     return () => window.removeEventListener(COMPOSER_FOCUS_EVENT, onFocusComposer);
-  }, []);
+  }, [agent.id]);
 
   useEffect(() => {
     const wasOpen = prevFullscreenOpenRef.current;
@@ -1011,22 +1025,46 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
           });
           committedPath = res.path;
         } else {
-          while (offset < totalSize) {
-            const slice = file.slice(offset, Math.min(totalSize, offset + CHUNK_SIZE));
-            const buf = await readBlobAsArrayBuffer(slice);
-            const res = await api.uploadAttachmentChunk({
-              agentId: agent.id,
-              uploadId,
-              filename: file.name,
-              offset,
-              totalSize,
-              bytesBase64: arrayBufferToBase64(buf),
-            });
-            offset += slice.size;
-            updateDraftAttachment(agent.id, attId, {
-              uploadProgress: Math.round((offset / totalSize) * 100),
-            });
-            if (res.committedPath) committedPath = res.committedPath;
+          const desktopAttachments = getDesktopBridge()?.attachments;
+          const USE_STAGE_THRESHOLD = 4 * 1024 * 1024;
+          let stagedId: string | null = null;
+          if (desktopAttachments && totalSize >= USE_STAGE_THRESHOLD) {
+            try {
+              const staged = await desktopAttachments.stageBlob(file, file.name, file.type || undefined);
+              stagedId = staged.stageId;
+            } catch {
+              stagedId = null;
+            }
+          }
+          try {
+            while (offset < totalSize) {
+              const len = Math.min(totalSize - offset, CHUNK_SIZE);
+              let buf: ArrayBuffer;
+              if (stagedId && desktopAttachments) {
+                const sliceBytes = await desktopAttachments.readChunk(stagedId, offset, len);
+                buf = sliceBytes.slice().buffer;
+              } else {
+                const slice = file.slice(offset, offset + len);
+                buf = await readBlobAsArrayBuffer(slice);
+              }
+              const res = await api.uploadAttachmentChunk({
+                agentId: agent.id,
+                uploadId,
+                filename: file.name,
+                offset,
+                totalSize,
+                bytesBase64: arrayBufferToBase64(buf),
+              });
+              offset += buf.byteLength;
+              updateDraftAttachment(agent.id, attId, {
+                uploadProgress: Math.round((offset / totalSize) * 100),
+              });
+              if (res.committedPath) committedPath = res.committedPath;
+            }
+          } finally {
+            if (stagedId && desktopAttachments) {
+              void desktopAttachments.release(stagedId).catch(() => undefined);
+            }
           }
         }
 
@@ -2578,6 +2616,7 @@ export const Composer: React.FC<ComposerProps> = ({ agent }) => {
               type="button"
               data-testid="composer-mic-btn"
               onPointerDown={(e) => {
+                prewarmAudioContext();
                 if (dictating || e.button !== 0) return;
                 pointerHoldRef.current = { startX: e.clientX, startY: e.clientY, active: false };
                 if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
