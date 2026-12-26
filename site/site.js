@@ -289,7 +289,7 @@
         var hv = host.versionName || host.version;
         if (hostVerEl && hv) {
           var hsz = fmtMB(host.size);
-          hostVerEl.textContent = 'v' + String(hv).replace(/^v/, '') + ' · Node ≥ 22' + (hsz ? ' · ' + hsz : '');
+          hostVerEl.textContent = 'v' + String(hv).replace(/^v/, '') + ' · Node ≥ 24' + (hsz ? ' · ' + hsz : '');
         }
         setHref('[data-dl-link="host"]', host.url || host.downloadUrl);
         setHref('[data-dl-link="host-script"]', host.installScriptUrl);
