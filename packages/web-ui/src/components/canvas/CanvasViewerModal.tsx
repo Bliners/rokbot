@@ -16,6 +16,8 @@ import {
   Plug,
   RefreshCw,
   Share2,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   X,
 } from 'lucide-react';
@@ -57,6 +59,73 @@ interface CanvasAnnotationItem {
   comment: string;
   status: 'open' | 'resolved';
   createdAtMs: number;
+}
+
+type AnnotationSentiment = 'neutral' | 'like' | 'dislike';
+
+interface AnnotationRectPct {
+  xPct: number;
+  yPct: number;
+  wPct: number;
+  hPct: number;
+}
+
+function parseRectFromSelector(selector?: string): AnnotationRectPct | null {
+  if (!selector) return null;
+  const m = /^rect:([0-9.]+),([0-9.]+),([0-9.]+),([0-9.]+)$/.exec(selector.trim());
+  if (!m) return null;
+  const xPct = Number(m[1]);
+  const yPct = Number(m[2]);
+  const wPct = Number(m[3]);
+  const hPct = Number(m[4]);
+  if (![xPct, yPct, wPct, hPct].every(Number.isFinite) || wPct <= 0 || hPct <= 0) return null;
+  return { xPct, yPct, wPct, hPct };
+}
+
+function parseSentimentFromComment(raw: string): { sentiment: AnnotationSentiment; body: string } {
+  const t = (raw ?? '').trim();
+  if (t.startsWith('[👍]')) return { sentiment: 'like', body: t.slice(4).trim() };
+  if (t.startsWith('[👎]')) return { sentiment: 'dislike', body: t.slice(4).trim() };
+  return { sentiment: 'neutral', body: t };
+}
+
+function formatCommentWithSentiment(body: string, sentiment: AnnotationSentiment): string {
+  const clean = body.trim();
+  if (sentiment === 'like') return `[👍] ${clean}`;
+  if (sentiment === 'dislike') return `[👎] ${clean}`;
+  return clean;
+}
+
+const SELECTION_BRIDGE_SCRIPT = `<script>(function(){try{document.addEventListener('mouseup',function(){var s=window.getSelection();var t=s?String(s.toString()||'').trim():'';if(!t){window.parent&&window.parent.postMessage({type:'rokbot-canvas-selection',text:''},'*');return;}var r=s.rangeCount>0?s.getRangeAt(0).getBoundingClientRect():null;var vw=Math.max(1,window.innerWidth||document.documentElement.clientWidth||1);var vh=Math.max(1,window.innerHeight||document.documentElement.clientHeight||1);window.parent&&window.parent.postMessage({type:'rokbot-canvas-selection',text:t.slice(0,240),rectPct:r?{xPct:Math.max(0,Math.min(100,r.left/vw*100)),yPct:Math.max(0,Math.min(100,r.top/vh*100)),wPct:Math.max(1,Math.min(100,r.width/vw*100)),hPct:Math.max(1,Math.min(100,r.height/vh*100))}:null},'*');});}catch(e){}})();</script>`;
+
+function injectSelectionBridge(html: string): string {
+  if (!html) return html;
+  if (/<\/body>/i.test(html)) {
+    return html.replace(/<\/body>/i, `${SELECTION_BRIDGE_SCRIPT}</body>`);
+  }
+  return `${html}${SELECTION_BRIDGE_SCRIPT}`;
+}
+
+interface AnnotationCluster {
+  key: string;
+  xPct: number;
+  yPct: number;
+  members: Array<{ ann: CanvasAnnotationItem; index: number }>;
+}
+
+function clusterAnnotations(items: readonly CanvasAnnotationItem[], thresholdPct = 3.2): AnnotationCluster[] {
+  const clusters: AnnotationCluster[] = [];
+  items.forEach((ann, index) => {
+    const existing = clusters.find(
+      (c) => Math.abs(c.xPct - ann.xPct) < thresholdPct && Math.abs(c.yPct - ann.yPct) < thresholdPct,
+    );
+    if (existing) {
+      existing.members.push({ ann, index });
+    } else {
+      clusters.push({ key: ann.id, xPct: ann.xPct, yPct: ann.yPct, members: [{ ann, index }] });
+    }
+  });
+  return clusters;
 }
 
 function resolveFullUrl(raw: string, gatewayUrl?: string | null): string {
@@ -109,10 +178,22 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
   const [missingConnectors, setMissingConnectors] = useState<string[]>([]);
   const [annotateMode, setAnnotateMode] = useState(false);
   const [annotations, setAnnotations] = useState<CanvasAnnotationItem[]>([]);
-  const [draftPin, setDraftPin] = useState<{ xPct: number; yPct: number } | null>(null);
+  const [draftPin, setDraftPin] = useState<{
+    xPct: number;
+    yPct: number;
+    rect?: AnnotationRectPct;
+    selector?: string;
+    quote?: string;
+  } | null>(null);
   const [draftComment, setDraftComment] = useState('');
+  const [draftSentiment, setDraftSentiment] = useState<AnnotationSentiment>('neutral');
+  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number; xPct: number; yPct: number } | null>(null);
+  const [dragBox, setDragBox] = useState<AnnotationRectPct | null>(null);
+  const [activeClusterKey, setActiveClusterKey] = useState<string | null>(null);
+  const [selectionHint, setSelectionHint] = useState<{ text: string; rectPct?: AnnotationRectPct | null } | null>(null);
   const [annBusy, setAnnBusy] = useState(false);
   const shareRef = useRef<HTMLDivElement>(null);
+  const pointerHandledRef = useRef(false);
   const openConnectors = useUiStore((s) => s.openConnectors);
 
   const canManageCanvas = /^(?:[0-9a-f-]{36}|cnv-[A-Za-z0-9-]+)$/i.test(canvasId);
@@ -206,6 +287,11 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
     setAnnotateMode(false);
     setDraftPin(null);
     setDraftComment('');
+    setDraftSentiment('neutral');
+    setDragOrigin(null);
+    setDragBox(null);
+    setActiveClusterKey(null);
+    setSelectionHint(null);
     void loadCanvas();
   }, [open, canvasId, initialTitle, initialHtml, initialUrl, loadCanvas]);
 
@@ -241,10 +327,27 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, [shareOpen]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; text?: string; rectPct?: AnnotationRectPct | null } | null;
+      if (!data || data.type !== 'rokbot-canvas-selection') return;
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (!text) {
+        setSelectionHint(null);
+        return;
+      }
+      setSelectionHint({ text, rectPct: data.rectPct ?? null });
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [open]);
+
   const srcDoc = useMemo(
-    () => (meta.html ? buildSandboxedHtmlSrcDoc(meta.html, effectiveTheme) : undefined),
+    () => (meta.html ? injectSelectionBridge(buildSandboxedHtmlSrcDoc(meta.html, effectiveTheme)) : undefined),
     [meta.html, effectiveTheme],
   );
+  const clusters = useMemo(() => clusterAnnotations(annotations), [annotations]);
   const resolvedFrameUrl = meta.appUrl ? api.transport.assetUrl(meta.appUrl) : undefined;
   const fullShareUrl = meta.publicUrl ? resolveFullUrl(meta.publicUrl, activeAccount?.gatewayUrl) : null;
 
@@ -634,47 +737,285 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
             </div>
           ) : null}
 
-          {/* Annotation pin overlay */}
+          {/* Floating text-selection annotation prompt (`commentOnSelection`) */}
+          {selectionHint && !draftPin && (
+            <button
+              type="button"
+              data-testid="canvas-selection-comment-pill"
+              onClick={() => {
+                const r = selectionHint.rectPct;
+                setAnnotateMode(true);
+                setActiveClusterKey(null);
+                setDraftPin({
+                  xPct: r ? r.xPct + r.wPct / 2 : 50,
+                  yPct: r ? r.yPct + r.hPct / 2 : 50,
+                  ...(r ? { rect: r } : {}),
+                  selector: `text:${selectionHint.text.slice(0, 80)}`,
+                  quote: selectionHint.text,
+                });
+                setDraftComment('');
+                setDraftSentiment('neutral');
+                setSelectionHint(null);
+              }}
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 h-9 px-3.5 rounded-full bg-[#18181B] dark:bg-white text-white dark:text-[#18181B] shadow-xl text-[12px] font-medium flex items-center gap-2 cursor-pointer max-w-[82%]"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {bi(`批注选中文字：“${selectionHint.text}”`, `Comment on: "${selectionHint.text}"`, lang)}
+              </span>
+            </button>
+          )}
+
+          {/* Annotation pin & drag-region overlay */}
           {annotateMode && (
             <div
               data-testid="canvas-annotation-overlay"
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('[data-ann-interactive="true"]')) return;
+                if (e.button !== 0) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+                const yPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+                setDragOrigin({ x: e.clientX, y: e.clientY, xPct, yPct });
+                setDragBox(null);
+                setActiveClusterKey(null);
+              }}
+              onPointerMove={(e) => {
+                if (!dragOrigin) return;
+                const dist = Math.hypot(e.clientX - dragOrigin.x, e.clientY - dragOrigin.y);
+                if (dist < 12) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const curXPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+                const curYPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+                setDragBox({
+                  xPct: Math.min(dragOrigin.xPct, curXPct),
+                  yPct: Math.min(dragOrigin.yPct, curYPct),
+                  wPct: Math.abs(curXPct - dragOrigin.xPct),
+                  hPct: Math.abs(curYPct - dragOrigin.yPct),
+                });
+              }}
+              onPointerUp={(e) => {
+                if (!dragOrigin) return;
+                pointerHandledRef.current = true;
+                const dist = Math.hypot(e.clientX - dragOrigin.x, e.clientY - dragOrigin.y);
+                const finalBox = dragBox;
+                const origin = dragOrigin;
+                setDragOrigin(null);
+                setDragBox(null);
+                if (dist >= 12 && finalBox && finalBox.wPct > 0.5 && finalBox.hPct > 0.5) {
+                  const sel = `rect:${finalBox.xPct.toFixed(1)},${finalBox.yPct.toFixed(1)},${finalBox.wPct.toFixed(1)},${finalBox.hPct.toFixed(1)}`;
+                  setDraftPin({
+                    xPct: finalBox.xPct + finalBox.wPct / 2,
+                    yPct: finalBox.yPct + finalBox.hPct / 2,
+                    rect: finalBox,
+                    selector: sel,
+                  });
+                } else {
+                  setDraftPin({ xPct: origin.xPct, yPct: origin.yPct });
+                }
+                setDraftComment('');
+                setDraftSentiment('neutral');
+              }}
               onClick={(e) => {
+                if (pointerHandledRef.current) {
+                  pointerHandledRef.current = false;
+                  return;
+                }
                 if ((e.target as HTMLElement).closest('[data-ann-interactive="true"]')) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
                 const yPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+                setActiveClusterKey(null);
                 setDraftPin({ xPct, yPct });
                 setDraftComment('');
+                setDraftSentiment('neutral');
               }}
               className="absolute inset-0 z-20 cursor-crosshair bg-sky-500/[0.04]"
             >
-              {annotations.map((ann, idx) => (
-                <div
-                  key={ann.id}
-                  data-ann-interactive="true"
-                  title={ann.comment}
-                  style={{ left: `${ann.xPct}%`, top: `${ann.yPct}%` }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shadow-md border-2 border-white ${
-                    ann.status === 'resolved'
-                      ? 'bg-emerald-500 text-white opacity-70'
-                      : 'bg-[var(--rok-blue-accent)] text-white'
-                  }`}
-                >
-                  {idx + 1}
-                </div>
-              ))}
+              {/* Saved region boxes */}
+              {annotations.map((ann) => {
+                const box = parseRectFromSelector(ann.selector);
+                if (!box) return null;
+                return (
+                  <div
+                    key={`box-${ann.id}`}
+                    style={{
+                      left: `${box.xPct}%`,
+                      top: `${box.yPct}%`,
+                      width: `${box.wPct}%`,
+                      height: `${box.hPct}%`,
+                    }}
+                    className={`absolute pointer-events-none rounded-[4px] border-2 border-dashed ${
+                      ann.status === 'resolved'
+                        ? 'border-emerald-500/70 bg-emerald-500/10'
+                        : 'border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/10'
+                    }`}
+                  />
+                );
+              })}
+
+              {/* Active drag preview box */}
+              {(dragBox || draftPin?.rect) && (() => {
+                const b = dragBox ?? draftPin!.rect!;
+                return (
+                  <div
+                    data-testid="canvas-annotation-drag-box"
+                    style={{
+                      left: `${b.xPct}%`,
+                      top: `${b.yPct}%`,
+                      width: `${b.wPct}%`,
+                      height: `${b.hPct}%`,
+                    }}
+                    className="absolute pointer-events-none rounded-[4px] border-2 border-dashed border-[var(--rok-blue-accent)] bg-[var(--rok-blue-accent)]/15"
+                  />
+                );
+              })()}
+
+              {/* Clustered annotation pins */}
+              {clusters.map((cluster) => {
+                const isCluster = cluster.members.length > 1;
+                const first = cluster.members[0]!;
+                const allResolved = cluster.members.every((m) => m.ann.status === 'resolved');
+                const isOpen = activeClusterKey === cluster.key;
+                return (
+                  <div
+                    key={cluster.key}
+                    data-ann-interactive="true"
+                    style={{ left: `${cluster.xPct}%`, top: `${cluster.yPct}%` }}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 z-25"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`canvas-annotation-pin-${cluster.key}`}
+                      title={parseSentimentFromComment(first.ann.comment).body}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDraftPin(null);
+                        setActiveClusterKey(isOpen ? null : cluster.key);
+                      }}
+                      className={`w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shadow-md border-2 border-white cursor-pointer transition-transform hover:scale-110 ${
+                        allResolved
+                          ? 'bg-emerald-500 text-white opacity-80'
+                          : 'bg-[var(--rok-blue-accent)] text-white'
+                      }`}
+                    >
+                      {isCluster ? cluster.members.length : first.index + 1}
+                    </button>
+
+                    {/* In-place cluster/pin popover */}
+                    {isOpen && (
+                      <div
+                        data-testid="canvas-annotation-popover"
+                        className="absolute left-7 top-0 w-64 p-2.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xl space-y-2 z-40 cursor-default"
+                      >
+                        {cluster.members.map(({ ann, index }) => {
+                          const parsed = parseSentimentFromComment(ann.comment);
+                          return (
+                            <div key={ann.id} className="space-y-1 border-b last:border-b-0 border-[var(--rok-border-subtle)] pb-1.5 last:pb-0">
+                              <div className="flex items-center justify-between gap-1 text-[11px]">
+                                <span className="font-semibold flex items-center gap-1 text-[var(--rok-text-primary)]">
+                                  <span>#{index + 1}</span>
+                                  {parsed.sentiment === 'like' && <ThumbsUp className="w-3 h-3 text-emerald-500" />}
+                                  {parsed.sentiment === 'dislike' && <ThumbsDown className="w-3 h-3 text-rose-500" />}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = ann.status === 'resolved' ? 'open' : 'resolved';
+                                      void api
+                                        .updateCanvasAnnotationStatus(meta.id, ann.id, next)
+                                        .then((res) => {
+                                          if (res?.annotation) {
+                                            setAnnotations((prev) => prev.map((a) => (a.id === ann.id ? res.annotation : a)));
+                                          }
+                                        })
+                                        .catch(() => undefined);
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-[var(--rok-bg-surface-2)] text-[10px] text-[var(--rok-text-secondary)] cursor-pointer"
+                                  >
+                                    {ann.status === 'resolved' ? bi('重开', 'Reopen', lang) : bi('解决', 'Resolve', lang)}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void api
+                                        .deleteCanvasAnnotation(meta.id, ann.id)
+                                        .then(() => {
+                                          setAnnotations((prev) => prev.filter((a) => a.id !== ann.id));
+                                          if (cluster.members.length <= 1) setActiveClusterKey(null);
+                                        })
+                                        .catch(() => undefined);
+                                    }}
+                                    className="w-5 h-5 rounded hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="m-0 text-[12px] text-[var(--rok-text-secondary)] whitespace-pre-wrap">{parsed.body}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
               {draftPin && (
                 <div
                   data-ann-interactive="true"
                   style={{
-                    left: `${Math.min(72, Math.max(4, draftPin.xPct))}%`,
-                    top: `${Math.min(72, Math.max(4, draftPin.yPct))}%`,
+                    left: `${Math.min(70, Math.max(4, draftPin.xPct))}%`,
+                    top: `${Math.min(68, Math.max(4, draftPin.yPct))}%`,
                   }}
-                  className="absolute z-30 w-64 p-2.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xl space-y-2 cursor-default"
+                  className="absolute z-30 w-72 p-2.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xl space-y-2 cursor-default"
                 >
-                  <div className="text-[11px] font-medium text-[var(--rok-text-muted)]">
-                    {bi('添加批注', 'Add annotation', lang)} ({draftPin.xPct.toFixed(0)}%, {draftPin.yPct.toFixed(0)}%)
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--rok-text-muted)]">
+                      {draftPin.quote
+                        ? bi('划词批注', 'Text comment', lang)
+                        : draftPin.rect
+                          ? bi(`框选批注 (${draftPin.rect.wPct.toFixed(0)}%×${draftPin.rect.hPct.toFixed(0)}%)`, `Area (${draftPin.rect.wPct.toFixed(0)}%×${draftPin.rect.hPct.toFixed(0)}%)`, lang)
+                          : `${bi('添加批注', 'Add annotation', lang)} (${draftPin.xPct.toFixed(0)}%, ${draftPin.yPct.toFixed(0)}%)`}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="canvas-sentiment-like-btn"
+                        aria-pressed={draftSentiment === 'like'}
+                        onClick={() => setDraftSentiment((s) => (s === 'like' ? 'neutral' : 'like'))}
+                        className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition ${
+                          draftSentiment === 'like'
+                            ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                        }`}
+                        title={bi('喜欢此处', 'Looks good', lang)}
+                      >
+                        <ThumbsUp className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="canvas-sentiment-dislike-btn"
+                        aria-pressed={draftSentiment === 'dislike'}
+                        onClick={() => setDraftSentiment((s) => (s === 'dislike' ? 'neutral' : 'dislike'))}
+                        className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition ${
+                          draftSentiment === 'dislike'
+                            ? 'bg-rose-500/20 text-rose-600 dark:text-rose-400'
+                            : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                        }`}
+                        title={bi('需要修改', 'Needs change', lang)}
+                      >
+                        <ThumbsDown className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
+                  {draftPin.quote && (
+                    <div className="px-2 py-1 rounded bg-[var(--rok-bg-surface-2)] text-[11px] text-[var(--rok-text-secondary)] italic truncate">
+                      “{draftPin.quote}”
+                    </div>
+                  )}
                   <textarea
                     rows={2}
                     autoFocus
@@ -690,6 +1031,7 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
                       onClick={() => {
                         setDraftPin(null);
                         setDraftComment('');
+                        setDraftSentiment('neutral');
                       }}
                       className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] cursor-pointer"
                     >
@@ -698,21 +1040,25 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
                     <button
                       type="button"
                       data-testid="canvas-annotation-save-btn"
-                      disabled={annBusy || !draftComment.trim()}
+                      disabled={annBusy || (!draftComment.trim() && draftSentiment === 'neutral')}
                       onClick={() => {
-                        if (!draftPin || !draftComment.trim()) return;
+                        if (!draftPin) return;
+                        const textBody = draftComment.trim() || (draftSentiment === 'like' ? bi('此处很棒', 'Looks good here', lang) : bi('此处需改进', 'Needs improvement here', lang));
+                        const formatted = formatCommentWithSentiment(textBody, draftSentiment);
                         setAnnBusy(true);
                         void api
                           .createCanvasAnnotation(meta.id, {
                             xPct: draftPin.xPct,
                             yPct: draftPin.yPct,
-                            comment: draftComment.trim(),
+                            selector: draftPin.selector,
+                            comment: formatted,
                             sendToBot: false,
                           })
                           .then((res) => {
                             if (res?.annotation) setAnnotations((prev) => [...prev, res.annotation]);
                             setDraftPin(null);
                             setDraftComment('');
+                            setDraftSentiment('neutral');
                           })
                           .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
                           .finally(() => setAnnBusy(false));
@@ -724,21 +1070,25 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
                     <button
                       type="button"
                       data-testid="canvas-annotation-send-btn"
-                      disabled={annBusy || !draftComment.trim()}
+                      disabled={annBusy || (!draftComment.trim() && draftSentiment === 'neutral')}
                       onClick={() => {
-                        if (!draftPin || !draftComment.trim()) return;
+                        if (!draftPin) return;
+                        const textBody = draftComment.trim() || (draftSentiment === 'like' ? bi('此处很棒', 'Looks good here', lang) : bi('此处需改进', 'Needs improvement here', lang));
+                        const formatted = formatCommentWithSentiment(textBody, draftSentiment);
                         setAnnBusy(true);
                         void api
                           .createCanvasAnnotation(meta.id, {
                             xPct: draftPin.xPct,
                             yPct: draftPin.yPct,
-                            comment: draftComment.trim(),
+                            selector: draftPin.selector,
+                            comment: formatted,
                             sendToBot: true,
                           })
                           .then((res) => {
                             if (res?.annotation) setAnnotations((prev) => [...prev, res.annotation]);
                             setDraftPin(null);
                             setDraftComment('');
+                            setDraftSentiment('neutral');
                             pushToast(bi('已发送批注给 Bot 修改', 'Feedback sent to Bot', lang), 'success');
                           })
                           .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
