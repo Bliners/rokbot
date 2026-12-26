@@ -414,7 +414,7 @@ describe('Wave 2 — Updater Race Lock, Context Menu, Tray & openAtLogin', () =>
     const labels = menu.map((i) => i.label).filter(Boolean);
     expect(labels).toContain('Status: Connected');
     expect(labels).toContain('Show Main Window');
-    expect(labels).toContain('Spotlight');
+    expect(labels).toContain('Quick Ask');
     expect(labels).toContain('New Chat');
     expect(labels).toContain('Check for Updates…');
     expect(labels).toContain('Settings…');

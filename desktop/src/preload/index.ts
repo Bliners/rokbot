@@ -346,6 +346,10 @@ const bridge: RokBotDesktopBridge = {
     setTitleBarOverlayTone: (tone) => ipcRenderer.send(IPC.WINDOW_SET_TITLEBAR_OVERLAY_TONE, tone),
     setViewingAgent: (agentId) => ipcRenderer.send(IPC.WINDOW_SET_VIEWING_AGENT, agentId),
     openPopout: (agentId) => ipcRenderer.invoke(IPC.WINDOW_OPEN_POPOUT, agentId),
+    openWorkbenchPopout: (tabId, opts) =>
+      ipcRenderer.invoke(IPC.WINDOW_OPEN_WORKBENCH_POPOUT, { tabId, ...(opts ?? {}) }),
+    setAlwaysOnTop: (alwaysOnTop) => ipcRenderer.invoke(IPC.WINDOW_SET_ALWAYS_ON_TOP, Boolean(alwaysOnTop)),
+    getAlwaysOnTop: () => ipcRenderer.invoke(IPC.WINDOW_GET_ALWAYS_ON_TOP),
     toggleSpotlight: () => ipcRenderer.invoke(IPC.WINDOW_TOGGLE_SPOTLIGHT),
     hideSpotlight: () => ipcRenderer.invoke(IPC.WINDOW_HIDE_SPOTLIGHT),
     showContextMenu: (req) => ipcRenderer.invoke(IPC.WINDOW_SHOW_CONTEXT_MENU, req),

@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DEFAULT_SPOTLIGHT_SHORTCUT, ShortcutRecorder } from '../src/components/settings/ShortcutRecorder';
 import { CanvasViewerModal } from '../src/components/canvas/CanvasViewerModal';
+import { PopoutWorkbenchShell } from '../src/components/workspace/PopoutWorkbenchShell';
 import { api } from '../src/transport';
+import { DESKTOP_BRIDGE_VERSION } from '../src/transport/desktop-bridge';
 
 afterEach(() => {
   cleanup();
@@ -112,5 +114,33 @@ describe('Batch 3: CanvasViewerModal missing connector banner & annotations', ()
         }),
       );
     });
+  });
+});
+
+describe('Floating workbench shell (PopoutWorkbenchShell)', () => {
+  it('toggles always-on-top pin state and switches between coding-workbench and agy-remote', async () => {
+    const setAlwaysOnTop = vi.fn(async (v: boolean) => v);
+    const getAlwaysOnTop = vi.fn(async () => true);
+    const show = vi.fn(async () => {});
+    (window as unknown as { rokbotDesktop?: unknown }).rokbotDesktop = {
+      version: DESKTOP_BRIDGE_VERSION,
+      window: { setAlwaysOnTop, getAlwaysOnTop, show },
+    };
+
+    render(<PopoutWorkbenchShell tabId="coding-workbench" />);
+    expect(screen.getByTestId('workbench-popout-shell')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('workbench-popout-pin-btn'));
+    await waitFor(() => {
+      expect(setAlwaysOnTop).toHaveBeenCalledWith(false);
+    });
+
+    fireEvent.click(screen.getByTestId('workbench-popout-switch-agy'));
+    expect(screen.getByTestId('workbench-popout-shell').textContent).toContain('Antigravity');
+
+    fireEvent.click(screen.getByTestId('workbench-popout-main-btn'));
+    expect(show).toHaveBeenCalledTimes(1);
+
+    delete (window as unknown as { rokbotDesktop?: unknown }).rokbotDesktop;
   });
 });

@@ -172,6 +172,7 @@ export interface TrayAndMenuDeps {
   onShowWindow: () => void;
   onToggleSpotlight?: () => void;
   onToggleDesktopMount?: () => void;
+  onOpenWorkbenchPopout?: (tabId: string, title?: string) => void;
   onCheckForUpdates?: () => void;
   onMenuCommand: (cmd: DesktopMenuCommand) => void;
   onOpenAgent?: (agentId: string) => void;
@@ -217,6 +218,7 @@ export function buildTrayMenuTemplate(
     | 'onShowWindow'
     | 'onToggleSpotlight'
     | 'onToggleDesktopMount'
+    | 'onOpenWorkbenchPopout'
     | 'onCheckForUpdates'
     | 'onMenuCommand'
     | 'onOpenAgent'
@@ -251,10 +253,22 @@ export function buildTrayMenuTemplate(
       : []),
     { label: tMain('显示主窗口', 'Show Main Window', lang), click: () => deps.onShowWindow() },
     {
-      label: tMain('快捷唤起 (Spotlight)', 'Spotlight', lang),
+      label: tMain('全局快问', 'Quick Ask', lang),
       accelerator: state.spotlightShortcut || 'CmdOrCtrl+Shift+Space',
       click: () => deps.onToggleSpotlight?.(),
     },
+    ...(deps.onOpenWorkbenchPopout
+      ? [
+          {
+            label: tMain('悬浮窗：编码工作台', 'Floating: Coding Workbench', lang),
+            click: () => deps.onOpenWorkbenchPopout?.('coding-workbench', 'Coding Workbench'),
+          } as MenuItemConstructorOptions,
+          {
+            label: tMain('悬浮窗：Antigravity 远程', 'Floating: Antigravity Remote', lang),
+            click: () => deps.onOpenWorkbenchPopout?.('agy-remote', 'Antigravity Remote'),
+          } as MenuItemConstructorOptions,
+        ]
+      : []),
     ...(deps.onToggleDesktopMount
       ? [
           {
@@ -445,7 +459,7 @@ export function buildDockMenuTemplate(deps: DockMenuDeps): MenuItemConstructorOp
       },
     },
     {
-      label: tMain('快捷搜索', 'Spotlight', lang),
+      label: tMain('全局快问', 'Quick Ask', lang),
       click: () => deps.onToggleSpotlight?.(),
     },
     { type: 'separator' },
@@ -568,7 +582,7 @@ export function installApplicationMenu(
       submenu: [
         { label: tMain('搜索', 'Search', lang), accelerator: 'CmdOrCtrl+K', click: send('search') },
         {
-          label: tMain('快捷搜索', 'Spotlight', lang),
+          label: tMain('全局快问', 'Quick Ask', lang),
           accelerator: 'CmdOrCtrl+Shift+Space',
           click: () => onToggleSpotlight?.(),
         },

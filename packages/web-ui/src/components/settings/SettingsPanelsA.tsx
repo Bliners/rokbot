@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { TimezonePicker } from '@/components/settings/TimezonePicker';
+import { DEFAULT_SPOTLIGHT_SHORTCUT, ShortcutRecorder } from './ShortcutRecorder';
 import { HostModelPicker, type HostModelCatalogItem } from '@/components/common/HostModelPicker';
 import {
   displayModelName,
@@ -83,7 +84,9 @@ import { api } from '@/transport';
 import {
   getDesktopBridge,
   openHostAdminUrl,
+  type DesktopMountState,
   type DesktopRuntimePreferences,
+  type DesktopSpotlightPrefs,
 } from '@/transport/desktop-bridge';
 import { Avatar } from '@/components/common/Avatar';
 import {
@@ -209,6 +212,9 @@ export const AccountSettingsPanel: React.FC = () => {
     restartRequired: false,
   }));
   const [mainBotId, setMainBotId] = useState<string>(hostSettings.mainAgentId ?? '');
+  const [quickAskPrefs, setQuickAskPrefs] = useState<DesktopSpotlightPrefs | null>(null);
+  const [quickAskBusy, setQuickAskBusy] = useState(false);
+  const [desktopMountState, setDesktopMountState] = useState<DesktopMountState | null>(null);
 
   useEffect(() => {
     setMainBotId(hostSettings.mainAgentId ?? '');
@@ -219,13 +225,21 @@ export const AccountSettingsPanel: React.FC = () => {
     void Promise.all([
       bridge.app.getRuntimePreferences?.().catch(() => null),
       bridge.app.getOpenAtLogin?.().catch(() => null),
-    ]).then(([rt, login]) => {
+      bridge.spotlight?.getPrefs?.().catch(() => null),
+      bridge.desktopMount?.getState?.().catch(() => null),
+    ]).then(([rt, login, sp, dm]) => {
       setRuntimePrefs((prev) => ({
         ...prev,
         ...(rt ?? {}),
         ...(typeof login === 'boolean' ? { openAtLogin: login } : {}),
       }));
+      if (sp) setQuickAskPrefs(sp);
+      if (dm) setDesktopMountState(dm);
     });
+    const unsubMount = bridge.desktopMount?.onStateChanged?.((st) => setDesktopMountState(st));
+    return () => {
+      unsubMount?.();
+    };
   }, [bridge]);
   const [pwBusy, setPwBusy] = useState(false);
 
@@ -370,7 +384,7 @@ export const AccountSettingsPanel: React.FC = () => {
   return (
     <div data-testid="settings-panel-account" className="space-y-5">
       {/* 1. 账户 (Account card matching orig-rokbot-desktop-settings.png) */}
-      <section className="space-y-2">
+      <section className="space-y-2" data-setting-item-id="account.profile">
         <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
           {bi('账户', 'Account', lang)}
         </div>
@@ -379,6 +393,7 @@ export const AccountSettingsPanel: React.FC = () => {
             <button
               type="button"
               data-testid="account-avatar-edit-btn"
+              data-setting-item-id="account.avatar"
               onClick={() => setAvatarModalOpen(true)}
               aria-label={bi('更换个人头像', 'Change profile photo', lang)}
               title={bi('点击更换或移除个人头像', 'Click to upload or remove photo', lang)}
@@ -426,6 +441,7 @@ export const AccountSettingsPanel: React.FC = () => {
             <button
               type="button"
               data-testid="settings-switch-account-btn"
+              data-setting-item-id="account.switch"
               onClick={() => {
                 closeSettings();
                 setAccountSwitcherOpen(true);
@@ -437,6 +453,7 @@ export const AccountSettingsPanel: React.FC = () => {
             <button
               type="button"
               data-testid="account-manage-btn"
+              data-setting-item-id="account.password"
               onClick={() => setAccountManageOpen(true)}
               className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition"
             >
@@ -445,6 +462,7 @@ export const AccountSettingsPanel: React.FC = () => {
             <button
               type="button"
               data-testid="settings-logout-btn"
+              data-setting-item-id="account.logout"
               onClick={() => setSignOutConfirmOpen(true)}
               className="h-8 px-3.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12.5px] font-medium cursor-pointer transition"
             >
@@ -456,7 +474,7 @@ export const AccountSettingsPanel: React.FC = () => {
 
       {/* 1.5 桌面启动 (Prominent Open at Login card for Desktop clients) */}
       {bridge && (
-        <section className="space-y-2" data-testid="settings-desktop-startup-section">
+        <section className="space-y-2" data-testid="settings-desktop-startup-section" data-setting-item-id="account.open-at-login">
           <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
             {bi('桌面启动', 'Desktop Startup', lang)}
           </div>
@@ -497,13 +515,128 @@ export const AccountSettingsPanel: React.FC = () => {
         </section>
       )}
 
+      {/* 1.6 桌面快捷与悬浮窗 (Quick Ask & Floating Bot) */}
+      {bridge && (quickAskPrefs || bridge.desktopMount) && (
+        <section className="space-y-2" data-testid="settings-desktop-quick-access-section">
+          <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+            {bi('桌面快捷与悬浮窗', 'Desktop Quick Access', lang)}
+          </div>
+          <div className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
+            {quickAskPrefs && bridge.spotlight && (
+              <>
+                <div data-testid="quick-ask-shortcut-card" className="p-4 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                      {bi('全局快问快捷键', 'Quick Ask Global Shortcut', lang)}
+                    </div>
+                    <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                      {quickAskPrefs.waylandPortalStatus === 'available'
+                        ? bi('在任意应用中快速弹出悬浮输入框向 Bot 提问（已通过 Wayland Portal 注册）', 'Press from any app to open a floating prompt bar (registered via Wayland Portal)', lang)
+                        : quickAskPrefs.waylandPortalStatus === 'unavailable'
+                          ? bi('在任意应用中快速弹出悬浮输入框向 Bot 提问（当前 Wayland Portal 不可用，已回退默认注册）', 'Press from any app to open a floating prompt bar (Wayland portal unavailable; using fallback)', lang)
+                          : bi('在任意应用中按下快捷键弹出悬浮输入框，快速向 Bot 提问或下达指令', 'Press from any app to open a floating prompt bar and message your Bot instantly', lang)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <ShortcutRecorder
+                      testId="quick-ask-shortcut-recorder"
+                      value={quickAskPrefs.shortcut}
+                      defaultValue={DEFAULT_SPOTLIGHT_SHORTCUT}
+                      disabled={quickAskBusy}
+                      lang={lang}
+                      onChange={(shortcut) => {
+                        const sp = bridge.spotlight;
+                        if (!sp) return;
+                        setQuickAskBusy(true);
+                        void sp
+                          .setPrefs({ shortcut })
+                          .then((next) => {
+                            setQuickAskPrefs(next);
+                            if (next.error) {
+                              pushToast(next.error, 'warning');
+                            } else {
+                              pushToast(
+                                bi(`全局快问快捷键已更新为 ${next.shortcut}`, `Quick Ask shortcut updated to ${next.shortcut}`, lang),
+                                'success',
+                              );
+                            }
+                          })
+                          .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
+                          .finally(() => setQuickAskBusy(false));
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid="quick-ask-try-btn"
+                      onClick={() => void (bridge.window?.toggleSpotlight?.() ?? bridge.toggleSpotlight?.())}
+                      className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-medium cursor-pointer transition whitespace-nowrap"
+                    >
+                      {bi('立即试用', 'Try Now', lang)}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                      {bi('在光标所在屏幕弹出', 'Open Quick Ask near cursor', lang)}
+                    </div>
+                    <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                      {bi('多屏环境下，优先在鼠标光标所在的显示器居中弹出全局快问浮窗', 'On multi-monitor setups, open Quick Ask on the display containing your cursor', lang)}
+                    </div>
+                  </div>
+                  <RokBotSwitch
+                    testId="quick-ask-cursor-follow-switch"
+                    checked={quickAskPrefs.cursorFollow}
+                    disabled={quickAskBusy}
+                    onChange={(cursorFollow) => {
+                      const sp = bridge.spotlight;
+                      if (!sp) return;
+                      setQuickAskBusy(true);
+                      void sp
+                        .setPrefs({ cursorFollow })
+                        .then((next) => setQuickAskPrefs(next))
+                        .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
+                        .finally(() => setQuickAskBusy(false));
+                    }}
+                  />
+                </div>
+              </>
+            )}
+
+            {bridge.desktopMount && (
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                    {bi('在桌面上显示悬浮 Bot', 'Show Floating Bot on Desktop', lang)}
+                  </div>
+                  <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                    {bi('在桌面角落常驻 Bot 头像，支持快捷切换对话与语音通话状态展示', 'Keep a floating Bot avatar on your desktop for quick chat access and call status', lang)}
+                  </div>
+                </div>
+                <RokBotSwitch
+                  testId="desktop-mount-toggle-switch"
+                  checked={Boolean(desktopMountState?.visible)}
+                  onChange={(checked) => {
+                    const dm = bridge.desktopMount;
+                    if (!dm) return;
+                    const task = checked ? dm.show() : dm.hide();
+                    void task.then((st) => setDesktopMountState(st)).catch(() => undefined);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* 2. 常规与时区 (General & Timezone) */}
       <section className="space-y-2">
         <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
           {bi('常规与时区', 'General & Timezone', lang)}
         </div>
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3.5">
-          <div className="space-y-2">
+          <div className="space-y-2" data-setting-item-id="account.timezone">
             <div className="flex items-center justify-between">
               <span className="text-[13.5px] font-medium">
                 {bi('自动设置时区', 'Set time zone automatically', lang)}
@@ -531,7 +664,7 @@ export const AccountSettingsPanel: React.FC = () => {
             />
           </div>
 
-          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2" data-setting-item-id="account.main-bot">
             <div>
               <div className="text-[13.5px] font-medium">{bi('主要 Bot (Main Bot)', 'Main Bot', lang)}</div>
               <div className="text-[11.5px] text-[var(--rok-text-muted)]">
@@ -570,7 +703,7 @@ export const AccountSettingsPanel: React.FC = () => {
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3">
           {bridge && (
             <>
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center justify-between gap-3" data-setting-item-id="account.hw-accel">
                 <div>
                   <div className="text-[13.5px] font-medium">
                     {bi('硬件加速 (GPU)', 'Hardware Acceleration', lang)}
@@ -607,7 +740,7 @@ export const AccountSettingsPanel: React.FC = () => {
                 </div>
               )}
 
-              <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+              <div className="pt-2.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3" data-setting-item-id="account.spellcheck">
                 <div className="text-[13.5px] font-medium">
                   {bi('拼写检查', 'Spellcheck', lang)}
                 </div>
@@ -625,7 +758,7 @@ export const AccountSettingsPanel: React.FC = () => {
           )}
 
           {!isMemberAccount(activeAccount) && (
-          <div className={`${bridge ? 'pt-2.5 border-t border-[var(--rok-border-subtle)]' : ''} flex items-center justify-between gap-3`}>
+          <div data-setting-item-id="account.host-admin" className={`${bridge ? 'pt-2.5 border-t border-[var(--rok-border-subtle)]' : ''} flex items-center justify-between gap-3`}>
             <div>
               <div className="text-[13.5px] font-medium">
                 {bi('Host 管理后台', 'Host Admin Console', lang)}
@@ -1552,6 +1685,7 @@ export const ModelsSettingsPanel: React.FC = () => {
       {/* 1. Hero Active Model Card */}
       <div
         data-testid="models-current-status"
+        data-setting-item-id="models.default"
         className="p-4 rounded-[18px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] space-y-3"
       >
         <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -1801,7 +1935,7 @@ export const ModelsSettingsPanel: React.FC = () => {
       )}
 
       {/* 2. Provider-Grouped Interactive Model Cards + Synced Quick Selector */}
-      <div className="space-y-2.5">
+      <div className="space-y-2.5" data-setting-item-id="models.available">
         <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
           <div className="flex items-center gap-2">
             <span className="text-[13px] font-semibold text-[var(--rok-text-primary)]">
@@ -2212,6 +2346,7 @@ export const ModelsSettingsPanel: React.FC = () => {
         return (
           <div
             data-testid="models-per-bot-section"
+            data-setting-item-id="models.per-bot"
             className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] overflow-hidden"
           >
             <button
@@ -2669,7 +2804,7 @@ export const UsageSettingsPanel: React.FC = () => {
   const canNext = offset + pageSize < totalRequestsCount;
 
   return (
-    <div data-testid="settings-panel-usage" className="space-y-4">
+    <div data-testid="settings-panel-usage" data-setting-item-id="usage.tokens" className="space-y-4">
       {/* Range tabs + Scope + Refresh/Export */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex flex-wrap gap-1.5">
@@ -3242,7 +3377,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
           {bi('外观与语言', 'Appearance & Language', lang)}
         </div>
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3.5">
-          <div className="space-y-2">
+          <div className="space-y-2" data-setting-item-id="appearance.theme">
             <span className="text-[13.5px] font-medium block">{bi('外观主题', 'Appearance', lang)}</span>
             <div className="grid grid-cols-3 gap-2.5">
               {(
@@ -3310,7 +3445,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3 flex-wrap">
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3 flex-wrap" data-setting-item-id="appearance.language">
             <span className="text-[13.5px] font-medium">{bi('语言', 'Language', lang)}</span>
             <LanguageSelect
               value={localeMode}
@@ -3323,7 +3458,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
       </section>
 
       {/* 2. Bot 动态图标 */}
-      <section className="space-y-2">
+      <section className="space-y-2" data-setting-item-id="appearance.avatar-style">
         <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
           {bi('Bot 动态图标', 'Bot Living Icons', lang)}
         </div>
@@ -3394,7 +3529,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
           {bi('聊天视觉与交互', 'Chat Visuals & Interaction', lang)}
         </div>
         <div className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)]">
-          <div className="p-4 space-y-3">
+          <div className="p-4 space-y-3" data-setting-item-id="appearance.bot-color">
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
@@ -3472,7 +3607,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
             })()}
           </div>
 
-          <div className="p-4 flex items-center justify-between gap-4">
+          <div className="p-4 flex items-center justify-between gap-4" data-setting-item-id="appearance.list-arrangement">
             <div className="min-w-0">
               <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
                 {bi('按最后消息时间排列', 'Sort by last message time', lang)}
@@ -3493,7 +3628,7 @@ export const AppearanceSettingsPanel: React.FC = () => {
           </div>
 
           {!isDesktop && (
-            <div className="p-4 flex items-center justify-between gap-4">
+            <div className="p-4 flex items-center justify-between gap-4" data-setting-item-id="appearance.haptics">
               <span className="text-[13.5px] font-medium">{bi('触感反馈', 'Haptics', lang)}</span>
               <RokBotSwitch
                 checked={hapticsEnabled}
@@ -3628,7 +3763,7 @@ export const NotificationsSettingsPanel: React.FC = () => {
           {bi('通知设置', 'Notification Preferences', lang)}
         </div>
         <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3.5">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3" data-setting-item-id="notifications.enabled">
             <div>
               <div className="text-[13.5px] font-medium">{bi('启用通知', 'Notifications enabled', lang)}</div>
               <div className="text-[12px] text-[var(--rok-text-muted)]">
@@ -3644,7 +3779,7 @@ export const NotificationsSettingsPanel: React.FC = () => {
             />
           </div>
 
-          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3" data-setting-item-id="notifications.play-sound">
             <div>
               <div className="text-[13.5px] font-medium">
                 {bi('播放通知提示音', 'Play notification sound', lang)}
@@ -3663,7 +3798,7 @@ export const NotificationsSettingsPanel: React.FC = () => {
             />
           </div>
 
-          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between">
+          <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between" data-setting-item-id="notifications.frequency">
             <span className="text-[13.5px] font-medium">{bi('通知频率', 'Frequency', lang)}</span>
             <RokBotSelect
               size="sm"
@@ -3682,7 +3817,7 @@ export const NotificationsSettingsPanel: React.FC = () => {
           </div>
 
           {isDesktop && (
-            <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+            <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3" data-setting-item-id="notifications.badge">
               <div>
                 <div className="text-[13.5px] font-medium">
                   {bi('任务栏 / 图标未读角标', 'Taskbar & Dock unread badge', lang)}
@@ -3725,7 +3860,7 @@ export const NotificationsSettingsPanel: React.FC = () => {
             </div>
           )}
 
-          <div className="pt-2 flex flex-wrap items-center gap-2">
+          <div className="pt-2 flex flex-wrap items-center gap-2" data-setting-item-id="notifications.test-push">
             <button
               type="button"
               data-testid="settings-open-notifications-btn"
@@ -3828,6 +3963,7 @@ export const NotificationsSettingsPanel: React.FC = () => {
         </div>
         <div
           data-testid="settings-sounds-list"
+          data-setting-item-id="notifications.sounds"
           className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-1.5"
         >
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--rok-text-secondary)] mb-1">

@@ -317,6 +317,7 @@ async function main(): Promise<void> {
     baseDir: path.join(preReadyUserDataDir, 'staged-attachments'),
   });
   const popoutWindows = new Map<string, BrowserWindow>();
+  const workbenchPopoutWindows = new Map<string, { win: BrowserWindow; title?: string }>();
   let trayController: TrayController | null = null;
   let isQuitting = false;
   let pendingDeepLink: DesktopDeepLink | null = null;
@@ -1091,6 +1092,9 @@ async function main(): Promise<void> {
     for (const popout of popoutWindows.values()) {
       applyTitleBarOverlayToneToWindow(popout, tone);
     }
+    for (const entry of workbenchPopoutWindows.values()) {
+      applyTitleBarOverlayToneToWindow(entry.win, tone);
+    }
     if (spotlightWindow && !spotlightWindow.isDestroyed()) {
       spotlightWindow.setBackgroundColor(getSurfaceBackgroundColor(tone === 'dark'));
     }
@@ -1695,6 +1699,90 @@ async function main(): Promise<void> {
     return true;
   };
 
+  const applyWindowAlwaysOnTop = (win: BrowserWindow, onTop: boolean): void => {
+    if (process.platform === 'darwin') {
+      win.setAlwaysOnTop(onTop, onTop ? 'floating' : 'normal');
+      win.setVisibleOnAllWorkspaces(onTop, { visibleOnFullScreen: onTop });
+    } else {
+      win.setAlwaysOnTop(onTop);
+    }
+  };
+
+  const openWorkbenchPopoutWindow = async (
+    tabId: string,
+    opts?: { title?: string; alwaysOnTop?: boolean; machineId?: string },
+  ): Promise<boolean> => {
+    const cleanTabId = String(tabId || '').trim().slice(0, 80);
+    if (!cleanTabId) return false;
+    const desiredTitle =
+      typeof opts?.title === 'string' && opts.title.trim()
+        ? opts.title.trim().slice(0, 80)
+        : cleanTabId === 'coding-workbench'
+          ? '编码工作台'
+          : cleanTabId === 'agy-remote'
+            ? 'Antigravity 远程'
+            : cleanTabId;
+
+    const existing = workbenchPopoutWindows.get(cleanTabId);
+    if (existing && !existing.win.isDestroyed()) {
+      if (typeof opts?.alwaysOnTop === 'boolean') {
+        applyWindowAlwaysOnTop(existing.win, opts.alwaysOnTop);
+      }
+      if (existing.win.isMinimized()) existing.win.restore();
+      existing.win.show();
+      existing.win.focus();
+      return true;
+    }
+
+    const baseOpts = buildPopoutWindowOptions(
+      desktopPlatform(),
+      nativeTheme.shouldUseDarkColors,
+      getActiveDisplayWorkArea(),
+    );
+    const shouldPin = opts?.alwaysOnTop !== false;
+    const win = new BrowserWindow({
+      ...baseOpts,
+      width: 1080,
+      height: 740,
+      minWidth: 520,
+      minHeight: 400,
+      title: `RokBot — ${desiredTitle}`,
+      icon: windowIcon.isEmpty() ? undefined : windowIcon,
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: runtimeSettingsStore.get().spellCheckEnabled,
+      },
+    });
+    if (shouldPin) {
+      applyWindowAlwaysOnTop(win, true);
+    }
+    workbenchPopoutWindows.set(cleanTabId, { win, title: desiredTitle });
+    win.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);
+    attachWindowNavigationAndState(win);
+
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed() && !isHeadlessSmoke) {
+        win.show();
+        win.focus();
+      }
+    });
+    win.on('closed', () => {
+      workbenchPopoutWindows.delete(cleanTabId);
+    });
+
+    const url = buildRendererAppUrl(resolveBaseAppUrl(), {
+      workbenchPopout: '1',
+      tabId: cleanTabId,
+      title: desiredTitle,
+      ...(opts?.machineId ? { machineId: String(opts.machineId) } : {}),
+    });
+    await win.loadURL(url);
+    return true;
+  };
+
   const ensureSpotlightWindow = async (): Promise<BrowserWindow> => {
     if (spotlightWindow && !spotlightWindow.isDestroyed()) {
       return spotlightWindow;
@@ -2036,8 +2124,10 @@ async function main(): Promise<void> {
 
   secureIpc.onSync(IPC.BOOT_SNAPSHOT_SYNC, (event): DesktopBootSnapshot => {
     const senderWin = BrowserWindow.fromWebContents(event.sender);
-    let windowRole: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' = 'main';
+    let windowRole: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' = 'main';
     let popoutAgentId: string | null = null;
+    let popoutWorkbenchTabId: string | null = null;
+    let popoutWorkbenchTitle: string | null = null;
     if (senderWin && senderWin === spotlightWindow) {
       windowRole = 'spotlight';
     } else if (senderWin && senderWin === desktopMountWindow) {
@@ -2050,6 +2140,16 @@ async function main(): Promise<void> {
           windowRole = 'popout';
           popoutAgentId = aid;
           break;
+        }
+      }
+      if (windowRole === 'main') {
+        for (const [tid, entry] of workbenchPopoutWindows.entries()) {
+          if (!entry.win.isDestroyed() && entry.win === senderWin) {
+            windowRole = 'workbench-popout';
+            popoutWorkbenchTabId = tid;
+            popoutWorkbenchTitle = entry.title ?? null;
+            break;
+          }
         }
       }
     }
@@ -2071,6 +2171,8 @@ async function main(): Promise<void> {
       activeAccountId: credentialStore.getActiveAccountIdSync(),
       windowRole,
       popoutAgentId,
+      popoutWorkbenchTabId,
+      popoutWorkbenchTitle,
       ...(justUpdated ? { justUpdated } : {}),
     };
   });
@@ -2605,6 +2707,27 @@ async function main(): Promise<void> {
   secureIpc.handleValidated(IPC.WINDOW_OPEN_POPOUT, IPC_ARG_SCHEMAS[IPC.WINDOW_OPEN_POPOUT], (_event, agentId) =>
     openPopoutWindow(agentId),
   );
+  secureIpc.handle(
+    IPC.WINDOW_OPEN_WORKBENCH_POPOUT,
+    (_event, payload?: { tabId?: string; title?: string; alwaysOnTop?: boolean; machineId?: string }) =>
+      openWorkbenchPopoutWindow(String(payload?.tabId ?? ''), {
+        title: typeof payload?.title === 'string' ? payload.title : undefined,
+        alwaysOnTop: typeof payload?.alwaysOnTop === 'boolean' ? payload.alwaysOnTop : undefined,
+        machineId: typeof payload?.machineId === 'string' ? payload.machineId : undefined,
+      }),
+  );
+  secureIpc.handle(IPC.WINDOW_SET_ALWAYS_ON_TOP, (event, alwaysOnTop?: boolean) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return false;
+    const next = Boolean(alwaysOnTop);
+    applyWindowAlwaysOnTop(win, next);
+    return win.isAlwaysOnTop();
+  });
+  secureIpc.handle(IPC.WINDOW_GET_ALWAYS_ON_TOP, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed()) return false;
+    return win.isAlwaysOnTop();
+  });
   secureIpc.handle(IPC.WINDOW_TOGGLE_SPOTLIGHT, () => toggleSpotlight());
 
   // Large attachment MessagePort zero-copy staging
@@ -3413,6 +3536,9 @@ async function main(): Promise<void> {
         } else {
           void showDesktopMount().catch(() => undefined);
         }
+      },
+      onOpenWorkbenchPopout: (tabId, title) => {
+        void openWorkbenchPopoutWindow(tabId, { title, alwaysOnTop: true }).catch(() => undefined);
       },
       onCheckForUpdates: triggerCheckForUpdates,
       onMenuCommand: emitMenuCommand,

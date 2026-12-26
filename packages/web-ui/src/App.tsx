@@ -169,6 +169,7 @@ import { GlobalCanvasViewerHost } from '@/components/canvas/CanvasViewerModal';
 import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { LoginPage, parseConnectDeepLink } from '@/components/login/LoginPage';
 import { PopoutChatShell } from '@/components/workspace/PopoutChatShell';
+import { PopoutWorkbenchShell } from '@/components/workspace/PopoutWorkbenchShell';
 import { SpotlightShell } from '@/components/workspace/SpotlightShell';
 import { mapDeepLinkAnchor, WorkspacePage } from '@/components/workspace/WorkspacePage';
 
@@ -338,6 +339,14 @@ export const App: React.FC = () => {
     searchParams?.get('popout') === '1' || boot?.windowRole === 'popout';
   const popoutAgentId =
     searchParams?.get('agentId') || boot?.popoutAgentId || '';
+  const isWorkbenchPopoutShell =
+    searchParams?.get('workbenchPopout') === '1' || boot?.windowRole === 'workbench-popout';
+  const popoutWorkbenchTabId =
+    searchParams?.get('tabId') || boot?.popoutWorkbenchTabId || 'coding-workbench';
+  const popoutWorkbenchTitle =
+    searchParams?.get('title') || boot?.popoutWorkbenchTitle || undefined;
+  const popoutWorkbenchMachineId =
+    searchParams?.get('machineId') || undefined;
 
   return (
     <>
@@ -349,6 +358,12 @@ export const App: React.FC = () => {
         <CallBarShell />
       ) : isSpotlightShell ? (
         <SpotlightShell />
+      ) : isWorkbenchPopoutShell ? (
+        <PopoutWorkbenchShell
+          tabId={popoutWorkbenchTabId}
+          initialTitle={popoutWorkbenchTitle}
+          initialMachineId={popoutWorkbenchMachineId}
+        />
       ) : isPopoutShell && popoutAgentId ? (
         <PopoutChatShell agentId={popoutAgentId} />
       ) : (

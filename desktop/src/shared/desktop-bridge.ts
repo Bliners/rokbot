@@ -260,8 +260,10 @@ export interface DesktopBootSnapshot {
     openAtLogin: boolean;
   };
   activeAccountId?: string | null;
-  windowRole?: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar';
+  windowRole?: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout';
   popoutAgentId?: string | null;
+  popoutWorkbenchTabId?: string | null;
+  popoutWorkbenchTitle?: string | null;
   justUpdated?: { fromVersion?: string; toVersion: string };
 }
 
@@ -580,6 +582,12 @@ export interface RokBotDesktopBridge {
     /** Notify main process which agent is actively viewed in the focused window (for NotificationDecider). */
     setViewingAgent?(agentId: string | null): void;
     openPopout?(agentId: string): Promise<boolean>;
+    openWorkbenchPopout?(
+      tabId: string,
+      opts?: { title?: string; alwaysOnTop?: boolean; machineId?: string },
+    ): Promise<boolean>;
+    setAlwaysOnTop?(alwaysOnTop: boolean): Promise<boolean>;
+    getAlwaysOnTop?(): Promise<boolean>;
     toggleSpotlight?(): Promise<boolean>;
     hideSpotlight?(): Promise<boolean>;
     showContextMenu?(req?: DesktopContextMenuRequest): Promise<string | null>;
