@@ -1898,6 +1898,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           data-testid="voice-mic-retry-btn"
           onClick={() => {
             setMicStatus('idle');
+            setMicFault(null);
             void startMicRef.current?.();
           }}
           className="h-6 px-2.5 rounded-full bg-amber-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer hover:opacity-90"
@@ -2483,7 +2484,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             </div>
           )}
 
-          {micFault && (
+          {micFault && micStatus !== 'denied' && (
             <div
               data-testid="voice-mic-fault-banner"
               className="mx-4 mb-2 px-3 py-2 rounded-[12px] bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-2 text-[11.5px]"

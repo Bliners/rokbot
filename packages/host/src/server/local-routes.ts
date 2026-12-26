@@ -2472,23 +2472,32 @@ export async function handleLocalRoute(
     const extraComputers: Record<string, unknown>[] = [];
     if (isHostMode) {
       if (auth.user.role === 'admin') {
-        const hostCap = detectHostGuiCapabilities(deps.boxManager.getConfig().hostGuiEnabled);
-        extraComputers.push({
-          id: HOST_LOCAL_COMPUTER_ID,
-          label: `${os.hostname()} (Host)`,
-          hostname: os.hostname(),
-          connected: true,
-          online: true,
-          platform: `${process.platform}/${process.arch}`,
-          cuaEnabled: hostCap.available,
-          cuaReady: hostCap.available,
-          updatedAtMs: Date.now(),
-          capabilities: hostCap.available
-            ? ['cua', 'cua-v2', 'screen', 'input', 'accessibility', 'gui', 'exec', 'files']
-            : ['exec', 'files'],
-          tools: CUA_DRIVER_TOOLS,
-          localToolPermission: resolveLocalToolPermission(settings, HOST_LOCAL_COMPUTER_ID),
-        });
+        const hostComp = deps.cuaRelay.getHostComputer();
+        if (hostComp) {
+          extraComputers.push({
+            ...hostComp,
+            updatedAtMs: Date.now(),
+            localToolPermission: resolveLocalToolPermission(settings, HOST_LOCAL_COMPUTER_ID),
+          });
+        } else {
+          const hostCap = detectHostGuiCapabilities(deps.boxManager.getConfig().hostGuiEnabled);
+          extraComputers.push({
+            id: HOST_LOCAL_COMPUTER_ID,
+            label: `${os.hostname()} (Host)`,
+            hostname: os.hostname(),
+            connected: true,
+            online: true,
+            platform: `${process.platform}/${process.arch}`,
+            cuaEnabled: hostCap.available,
+            cuaReady: hostCap.available,
+            updatedAtMs: Date.now(),
+            capabilities: hostCap.available
+              ? ['cua', 'cua-v2', 'screen', 'input', 'accessibility', 'gui', 'exec', 'files']
+              : ['exec', 'files'],
+            tools: CUA_DRIVER_TOOLS,
+            localToolPermission: resolveLocalToolPermission(settings, HOST_LOCAL_COMPUTER_ID),
+          });
+        }
       }
     } else {
       let boxConnected = !endpoint;

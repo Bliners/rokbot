@@ -49,9 +49,6 @@ fun ComputersScreen(
     var computersRes by remember { mutableStateOf(ComputersListResponse()) }
     var cuaStatus by remember { mutableStateOf<CuaDriverStatus?>(null) }
     var busyNodeId by remember { mutableStateOf<String?>(null) }
-    var allAgents by remember { mutableStateOf<List<AgentSummary>>(emptyList()) }
-    var botCards by remember { mutableStateOf<List<BotComputerCardState>>(emptyList()) }
-    var recoveringIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     suspend fun refresh() {
         loading = true

@@ -65,7 +65,7 @@ export const CallBarShell: React.FC = () => {
     }
     const bridge = getDesktopBridge();
     if (!bridge?.callBar) return;
-    void bridge.callBar.setInteractive(false).catch(() => undefined);
+    void Promise.resolve(bridge.callBar.setInteractive(false)).catch(() => undefined);
     void bridge.callBar.getState().then(setState).catch(() => undefined);
     const unsubState = bridge.callBar.onStateChanged(setState);
     const unsubAction = bridge.callBar.onAction((action) => {
@@ -106,9 +106,9 @@ export const CallBarShell: React.FC = () => {
         : CALL_BAR_COMPACT_HEIGHT;
 
     if (chatOpen || isDragging) {
-      void bridge.callBar.setInteractive(true).catch(() => undefined);
+      void Promise.resolve(bridge.callBar.setInteractive(true)).catch(() => undefined);
     } else {
-      void bridge.callBar.setInteractive(false).catch(() => undefined);
+      void Promise.resolve(bridge.callBar.setInteractive(false)).catch(() => undefined);
     }
 
     void Promise.resolve(
@@ -288,11 +288,11 @@ export const CallBarShell: React.FC = () => {
       <div
         data-testid="call-bar-pill"
         onPointerEnter={() => {
-          void getDesktopBridge()?.callBar?.setInteractive(true).catch(() => undefined);
+          void Promise.resolve(getDesktopBridge()?.callBar?.setInteractive(true)).catch(() => undefined);
         }}
         onPointerLeave={() => {
           if (!chatOpen && !isDraggingRef.current) {
-            void getDesktopBridge()?.callBar?.setInteractive(false).catch(() => undefined);
+            void Promise.resolve(getDesktopBridge()?.callBar?.setInteractive(false)).catch(() => undefined);
           }
         }}
         onPointerDown={handlePillPointerDown}
@@ -421,7 +421,7 @@ export const CallBarShell: React.FC = () => {
         <div
           data-testid="call-bar-chat-popover"
           onPointerEnter={() => {
-            void getDesktopBridge()?.callBar?.setInteractive(true).catch(() => undefined);
+            void Promise.resolve(getDesktopBridge()?.callBar?.setInteractive(true)).catch(() => undefined);
           }}
           className="pointer-events-auto w-[392px] h-[340px] rounded-[20px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] flex flex-col overflow-hidden shrink-0"
         >

@@ -90,14 +90,15 @@ describe('SpotlightShell floating, feedback & drag behavior', () => {
       expect(document.documentElement.classList.contains('rok-transparent-shell')).toBe(true);
     });
 
-    const card = screen.getByTestId('spotlight-drag-handle');
+    const card = screen.getByTestId('spotlight-card');
     expect(card.className).not.toContain('backdrop-blur');
 
-    const input = screen.getByTestId('spotlight-prompt-input');
+    const input = await screen.findByTestId('composer-input');
     const closeBtn = screen.getByTestId('spotlight-close-btn');
-    const sendBtn = screen.getByTestId('spotlight-send-btn');
-    expect(input.className).toContain('cursor-text');
     expect(closeBtn.className).toContain('cursor-pointer');
+
+    fireEvent.change(input, { target: { value: 'hi' } });
+    const sendBtn = await screen.findByTestId('composer-send-btn');
     expect(sendBtn.className).toContain('cursor-pointer');
 
     // Clicking blank area outside the card must NOT dismiss Spotlight
@@ -115,40 +116,36 @@ describe('SpotlightShell floating, feedback & drag behavior', () => {
 
   it('supports dragging via the card surface and switches cursor to cursor-grabbing', async () => {
     render(<SpotlightShell />);
+    const card = screen.getByTestId('spotlight-card');
     const handle = screen.getByTestId('spotlight-drag-handle');
-    expect(handle.className).toContain('cursor-grab');
+    expect(card.className).toContain('cursor-grab');
 
     fireEvent.pointerDown(handle, { button: 0, screenX: 200, screenY: 100 });
     expect(dragStartMock).toHaveBeenCalledTimes(1);
 
     fireEvent.pointerMove(handle, { button: 0, screenX: 240, screenY: 130 });
     await waitFor(() => {
-      expect(handle.className).toContain('cursor-grabbing');
+      expect(card.className).toContain('cursor-grabbing');
       expect(dragMoveMock).toHaveBeenCalledTimes(1);
     });
 
     fireEvent.pointerUp(handle, { button: 0, screenX: 240, screenY: 130 });
     expect(dragEndMock).toHaveBeenCalledTimes(1);
-    expect(handle.className).toContain('cursor-grab');
+    expect(card.className).toContain('cursor-grab');
   });
 
-  it('shows inline feedback on send and preserves prompt with error banner when send fails', async () => {
-    const sendSpy = vi.spyOn(api, 'sendPrompt').mockRejectedValueOnce(new Error('Host offline'));
+  it('sends prompt inline via Composer and expands transcript with Open in Main button', async () => {
+    const sendSpy = vi.spyOn(api, 'sendPrompt').mockResolvedValueOnce({ ok: true, accepted: true, runId: 'r-1' } as never);
     render(<SpotlightShell />);
-    const input = screen.getByTestId('spotlight-prompt-input') as HTMLInputElement;
+    const input = (await screen.findByTestId('composer-input')) as HTMLTextAreaElement;
 
     fireEvent.change(input, { target: { value: '帮我查天气' } });
-    fireEvent.click(screen.getByTestId('spotlight-send-btn'));
+    fireEvent.click(await screen.findByTestId('composer-send-btn'));
 
-    const errBanner = await screen.findByTestId('spotlight-error');
-    expect(errBanner.textContent).toContain('Host offline');
-    expect(input.value).toBe('帮我查天气');
-
-    sendSpy.mockResolvedValueOnce({ ok: true, accepted: true, runId: 'r-1' } as never);
-    fireEvent.click(screen.getByTestId('spotlight-send-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('spotlight-status').textContent).toContain('已发送');
-      expect(openPopoutMock).toHaveBeenCalledWith('main');
+      expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'main', prompt: '帮我查天气' }));
+      expect(screen.getByTestId('spotlight-transcript')).toBeTruthy();
+      expect(screen.getByTestId('spotlight-open-main-btn')).toBeTruthy();
     });
   });
 });

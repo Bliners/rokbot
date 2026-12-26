@@ -40,8 +40,8 @@ describe('DesktopMountShell', () => {
     resizeMock.mockResolvedValue({
       x: 1148,
       y: 388,
-      width: 264,
-      height: 416,
+      width: 244,
+      height: 488,
       horizontalAlign: 'right',
       verticalAlign: 'bottom',
     });
@@ -158,7 +158,7 @@ describe('DesktopMountShell', () => {
     expect(menu.className).not.toContain('shadow-2xl');
 
     await waitFor(() => {
-      expect(resizeMock).toHaveBeenCalledWith(264, 416, { focusable: true });
+      expect(resizeMock).toHaveBeenCalledWith(244, 488, { focusable: true });
     });
 
     const list = screen.getByTestId('desktop-mount-bot-list');
