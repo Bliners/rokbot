@@ -445,14 +445,9 @@ export class HostServer {
       externalDir: opts.tailcatExternalDir,
       binaryPath: opts.tailcatBinaryPath,
     });
-    let cachedRelayCfg: { ts: number; relay: string; derpMapURL: string } | null = null;
     this.agyRuntime = createAgyRuntimeContext({
       tailcatStateDir: path.join(opts.dataDir, 'agy-tailcat'),
       getTailcatRelayConfig: () => {
-        const now = Date.now();
-        if (cachedRelayCfg && now - cachedRelayCfg.ts < 30_000) {
-          return { relay: cachedRelayCfg.relay, derpMapURL: cachedRelayCfg.derpMapURL };
-        }
         const cfg = this.tailcat.getConfig();
         let relay = cfg.relay?.trim() || '';
         let derpMapURL = cfg.derpMapURL?.trim() || '';
@@ -470,7 +465,6 @@ export class HostServer {
             // optional external runner state file
           }
         }
-        cachedRelayCfg = { ts: now, relay, derpMapURL };
         return { relay, derpMapURL };
       },
     });
