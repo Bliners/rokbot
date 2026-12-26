@@ -254,7 +254,7 @@ export function buildTrayMenuTemplate(
     { label: tMain('显示主窗口', 'Show Main Window', lang), click: () => deps.onShowWindow() },
     {
       label: tMain('全局快问', 'Quick Ask', lang),
-      accelerator: state.spotlightShortcut || 'CmdOrCtrl+Shift+Space',
+      accelerator: state.spotlightShortcut || (process.platform === 'linux' ? 'Control+Alt+Space' : 'Alt+Space'),
       click: () => deps.onToggleSpotlight?.(),
     },
     ...(deps.onOpenWorkbenchPopout
@@ -583,7 +583,7 @@ export function installApplicationMenu(
         { label: tMain('搜索', 'Search', lang), accelerator: 'CmdOrCtrl+K', click: send('search') },
         {
           label: tMain('全局快问', 'Quick Ask', lang),
-          accelerator: 'CmdOrCtrl+Shift+Space',
+          accelerator: process.platform === 'linux' ? 'Control+Alt+Space' : 'Alt+Space',
           click: () => onToggleSpotlight?.(),
         },
         { label: tMain('切换详情面板', 'Toggle Detail Panel', lang), accelerator: 'CmdOrCtrl+\\', click: send('toggle-right-panel') },

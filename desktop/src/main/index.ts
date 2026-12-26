@@ -44,6 +44,11 @@ import { attachWebContentsContextMenu, showProgrammaticContextMenu } from './con
 import { CredentialStore } from './credential-store.js';
 import { AttachmentStagingManager } from './attachment-staging.js';
 import { LiveScreenVisionController } from './live-vision.js';
+import {
+  defaultSpotlightShortcut,
+  resolveDefaultMacCuaHelperPath,
+  ScreenPickController,
+} from './screen-pick.js';
 import { probeWaylandGlobalShortcutsPortal } from './wayland-shortcuts.js';
 import {
   CUA_PLUGIN_ID,
@@ -331,6 +336,8 @@ async function main(): Promise<void> {
   } | null = null;
   let callBarWindow: BrowserWindow | null = null;
   let cuaIndicatorWindow: BrowserWindow | null = null;
+  let floatingApprovalWindow: BrowserWindow | null = null;
+  const screenPickOverlays = new Map<string, BrowserWindow>();
   let cuaEscRegistered = false;
   let callBarAnchor: { x: number; y: number } | null = null;
   let callBarVerticalAlign: 'top' | 'bottom' = 'top';
@@ -344,7 +351,10 @@ async function main(): Promise<void> {
     verticalAlign: 'top' | 'bottom';
   } | null = null;
   let sharedBrowserLoginWindow: BrowserWindow | null = null;
-  let currentSpotlightShortcut = runtimeSettingsStore.getSpotlightShortcut() || 'CmdOrCtrl+Shift+Space';
+  let currentSpotlightShortcut = runtimeSettingsStore.getSpotlightShortcut() || defaultSpotlightShortcut(process.platform);
+  let currentFloatingApprovalState: import('../shared/desktop-bridge.js').FloatingApprovalState = {
+    visible: false,
+  };
   let currentDesktopMountState: { visible: boolean; agentId?: string; x?: number; y?: number } = {
     visible: false,
     agentId: runtimeSettingsStore.getDesktopMount().agentId,
@@ -1977,7 +1987,7 @@ async function main(): Promise<void> {
     });
 
     if (process.platform === 'darwin') {
-      win.setAlwaysOnTop(true, 'floating');
+      win.setAlwaysOnTop(true, 'pop-up-menu', 2);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
 
@@ -1988,6 +1998,7 @@ async function main(): Promise<void> {
       if (!isQuitting) {
         event.preventDefault();
         spotlightDragSession = null;
+        screenPickController.stop();
         win.hide();
       }
     });
@@ -1996,6 +2007,7 @@ async function main(): Promise<void> {
       if (spotlightWindow === win) {
         spotlightWindow = null;
         spotlightDragSession = null;
+        screenPickController.stop();
       }
     });
 
@@ -2004,12 +2016,195 @@ async function main(): Promise<void> {
     return win;
   };
 
-  const toggleSpotlight = async (): Promise<boolean> => {
-    spotlightDragSession = null;
-    if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
-      spotlightWindow.hide();
-      return false;
+  const broadcastScreenPickState = (state: import('../shared/desktop-bridge.js').ScreenPickOverlayState) => {
+    for (const overlay of screenPickOverlays.values()) {
+      if (!overlay.isDestroyed()) {
+        overlay.webContents.send(IPC.SCREEN_PICK_STATE_CHANGED, state);
+      }
     }
+    if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+      spotlightWindow.webContents.send(IPC.SCREEN_PICK_STATE_CHANGED, state);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.SCREEN_PICK_STATE_CHANGED, state);
+    }
+  };
+
+  const ensureScreenPickOverlays = async (
+    displaysList: Array<{ id: string; bounds: { x: number; y: number; width: number; height: number }; scaleFactor: number }>,
+  ) => {
+    const activeIds = new Set(displaysList.map((d) => d.id));
+    for (const [id, win] of screenPickOverlays.entries()) {
+      if (!activeIds.has(id) || win.isDestroyed()) {
+        if (!win.isDestroyed()) win.destroy();
+        screenPickOverlays.delete(id);
+      }
+    }
+    for (const d of displaysList) {
+      let win = screenPickOverlays.get(d.id);
+      if (!win || win.isDestroyed()) {
+        win = new BrowserWindow({
+          x: d.bounds.x,
+          y: d.bounds.y,
+          width: d.bounds.width,
+          height: d.bounds.height,
+          frame: false,
+          transparent: true,
+          backgroundColor: '#00000000',
+          hasShadow: false,
+          resizable: false,
+          movable: false,
+          minimizable: false,
+          maximizable: false,
+          fullscreenable: false,
+          skipTaskbar: true,
+          focusable: false,
+          acceptFirstMouse: true,
+          show: false,
+          ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
+          webPreferences: {
+            preload: preloadPath,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        });
+        if (process.platform === 'darwin') {
+          win.setAlwaysOnTop(true, 'pop-up-menu', 1);
+          win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+        } else {
+          win.setAlwaysOnTop(true, 'screen-saver');
+        }
+        win.setIgnoreMouseEvents(false);
+        screenPickOverlays.set(d.id, win);
+        win.on('closed', () => {
+          if (screenPickOverlays.get(d.id) === win) {
+            screenPickOverlays.delete(d.id);
+          }
+        });
+        const overlayUrl = buildRendererAppUrl(resolveBaseAppUrl(), {
+          screenPickOverlay: '1',
+          displayId: d.id,
+        });
+        await win.loadURL(overlayUrl);
+      } else {
+        win.setBounds(d.bounds);
+      }
+      if (!win.isDestroyed()) {
+        if (typeof win.showInactive === 'function') win.showInactive();
+        else win.show();
+      }
+    }
+    if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
+      if (process.platform === 'darwin') {
+        spotlightWindow.setAlwaysOnTop(true, 'pop-up-menu', 2);
+      }
+      spotlightWindow.moveTop?.();
+    }
+  };
+
+  const hideScreenPickOverlays = () => {
+    for (const win of screenPickOverlays.values()) {
+      if (!win.isDestroyed()) {
+        win.hide();
+      }
+    }
+  };
+
+  const screenPickController = new ScreenPickController({
+    platform: desktopPlatform(),
+    excludePid: process.pid,
+    helperPath: resolveDefaultMacCuaHelperPath(path.resolve(__dirname, '../..')),
+    getDisplays: () =>
+      screen.getAllDisplays().map((d) => ({
+        id: String(d.id),
+        bounds: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height },
+        scaleFactor: d.scaleFactor || 1,
+      })),
+    getDisplayNearestPoint: (pt) => {
+      const d = screen.getDisplayNearestPoint({ x: Math.round(pt.x), y: Math.round(pt.y) });
+      return {
+        id: String(d.id),
+        bounds: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height },
+        scaleFactor: d.scaleFactor || 1,
+      };
+    },
+    ensureOverlays: ensureScreenPickOverlays,
+    hideOverlays: hideScreenPickOverlays,
+    broadcastState: broadcastScreenPickState,
+    emitPicked: (item, mode, replaces) => {
+      const payload = { item, mode, replaces };
+      if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+        spotlightWindow.webContents.send(IPC.SCREEN_PICK_PICKED, payload);
+        spotlightWindow.focus();
+      }
+    },
+    emitUnpicked: (pickId) => {
+      if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+        spotlightWindow.webContents.send(IPC.SCREEN_PICK_UNPICKED, pickId);
+      }
+    },
+    emitVoicePicked: (item) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.SCREEN_PICK_VOICE_PICKED, item);
+      }
+      for (const popout of popoutWindows.values()) {
+        if (!popout.isDestroyed()) {
+          popout.webContents.send(IPC.SCREEN_PICK_VOICE_PICKED, item);
+        }
+      }
+    },
+    listWindowsFallback: async () => {
+      try {
+        const res = await cuaDriver.executeCommand('cua_list_windows', {}, { skipPermissionCheck: true });
+        const list = Array.isArray(res.windows) ? res.windows : [];
+        return list.map((w: Record<string, unknown>) => ({
+          appName: String(w.appName ?? ''),
+          title: String(w.title ?? ''),
+          bounds: (w.bounds as { x: number; y: number; width: number; height: number }) ?? { x: 0, y: 0, width: 0, height: 0 },
+          ...(typeof w.pid === 'number' ? { pid: w.pid } : {}),
+        }));
+      } catch {
+        return [];
+      }
+    },
+    captureDisplayFallback: async (display, localRect) => {
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: {
+            width: Math.max(1, Math.round(display.bounds.width * display.scaleFactor)),
+            height: Math.max(1, Math.round(display.bounds.height * display.scaleFactor)),
+          },
+        });
+        const src = sources.find((s) => s.display_id === display.id) ?? sources[0];
+        if (!src || src.thumbnail.isEmpty()) return null;
+        const size = src.thumbnail.getSize();
+        const sx = size.width / Math.max(1, display.bounds.width);
+        const sy = size.height / Math.max(1, display.bounds.height);
+        const cropped = src.thumbnail.crop({
+          x: Math.max(0, Math.round(localRect.x * sx)),
+          y: Math.max(0, Math.round(localRect.y * sy)),
+          width: Math.max(1, Math.min(size.width, Math.round(localRect.width * sx))),
+          height: Math.max(1, Math.min(size.height, Math.round(localRect.height * sy))),
+        });
+        const png = cropped.toPNG();
+        const cs = cropped.getSize();
+        return {
+          base64: png.toString('base64'),
+          mimeType: 'image/png',
+          width: cs.width,
+          height: cs.height,
+          filename: `screen-pick-${Date.now()}-${cs.width}x${cs.height}.png`,
+        };
+      } catch {
+        return null;
+      }
+    },
+  });
+
+  const openSpotlight = async (opts?: { agentId?: string; startPick?: boolean }): Promise<boolean> => {
+    spotlightDragSession = null;
     const win = await ensureSpotlightWindow();
     const cursorFollow = runtimeSettingsStore.getSpotlightCursorFollow();
     if (cursorFollow) {
@@ -2029,12 +2224,83 @@ async function main(): Promise<void> {
     } else {
       const area = getActiveDisplayWorkArea();
       const x = Math.round(area.x + (area.width - spotlightWidth) / 2);
-      const y = Math.round(area.y + Math.max(48, (area.height - spotlightHeight) * 0.32));
+      const y = Math.round(area.y + Math.max(48, area.height - spotlightHeight - 64));
       win.setBounds({ x, y, width: spotlightWidth, height: spotlightHeight });
+    }
+    if (opts?.startPick !== false) {
+      const voiceLive = currentCallBarState.visible && currentCallBarState.phase === 'live';
+      await screenPickController.start({ voiceActive: voiceLive });
     }
     win.show();
     win.focus();
+    if (opts?.agentId?.trim()) {
+      win.webContents.send(IPC.SPOTLIGHT_FOCUS_AGENT, opts.agentId.trim());
+    }
     return true;
+  };
+
+  const toggleSpotlight = async (): Promise<boolean> => {
+    spotlightDragSession = null;
+    if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
+      screenPickController.stop();
+      spotlightWindow.hide();
+      return false;
+    }
+    return openSpotlight({ startPick: true });
+  };
+
+  const ensureFloatingApprovalWindow = async (): Promise<BrowserWindow> => {
+    if (floatingApprovalWindow && !floatingApprovalWindow.isDestroyed()) {
+      return floatingApprovalWindow;
+    }
+    const area = getActiveDisplayWorkArea();
+    const width = 420;
+    const height = 276;
+    const win = new BrowserWindow({
+      x: Math.round(area.x + area.width - width - 20),
+      y: Math.round(area.y + 20),
+      width,
+      height,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      resizable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      show: false,
+      backgroundColor: '#00000000',
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    if (process.platform === 'darwin') {
+      win.setAlwaysOnTop(true, 'pop-up-menu', 3);
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+    floatingApprovalWindow = win;
+    attachWindowNavigationAndState(win);
+    win.on('closed', () => {
+      if (floatingApprovalWindow === win) {
+        floatingApprovalWindow = null;
+      }
+    });
+    const url = buildRendererAppUrl(resolveBaseAppUrl(), { floatingApproval: '1' });
+    await win.loadURL(url);
+    return win;
+  };
+
+  const broadcastFloatingApprovalState = () => {
+    const payload = { ...currentFloatingApprovalState };
+    if (floatingApprovalWindow && !floatingApprovalWindow.isDestroyed()) {
+      floatingApprovalWindow.webContents.send(IPC.FLOATING_APPROVAL_STATE_CHANGED, payload);
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.FLOATING_APPROVAL_STATE_CHANGED, payload);
+    }
   };
 
   const broadcastDesktopMountState = () => {
@@ -2307,7 +2573,7 @@ async function main(): Promise<void> {
   });
 
   const registerSpotlightShortcut = (accel: string): { ok: boolean; error?: string } => {
-    const clean = accel.trim() || 'CmdOrCtrl+Shift+Space';
+    const clean = accel.trim() || defaultSpotlightShortcut(process.platform);
     const prev = currentSpotlightShortcut;
     if (prev && prev !== clean) {
       try {
@@ -2349,6 +2615,7 @@ async function main(): Promise<void> {
   };
 
   const hideSpotlight = (): boolean => {
+    screenPickController.stop();
     if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
       spotlightWindow.hide();
       return true;
@@ -2389,7 +2656,7 @@ async function main(): Promise<void> {
 
   secureIpc.onSync(IPC.BOOT_SNAPSHOT_SYNC, (event): DesktopBootSnapshot => {
     const senderWin = BrowserWindow.fromWebContents(event.sender);
-    let windowRole: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' | 'cua-indicator' = 'main';
+    let windowRole: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' | 'cua-indicator' | 'screen-pick-overlay' | 'floating-approval' = 'main';
     let popoutAgentId: string | null = null;
     let popoutWorkbenchTabId: string | null = null;
     let popoutWorkbenchTitle: string | null = null;
@@ -2401,6 +2668,10 @@ async function main(): Promise<void> {
       windowRole = 'call-bar';
     } else if (senderWin && senderWin === cuaIndicatorWindow) {
       windowRole = 'cua-indicator';
+    } else if (senderWin && senderWin === floatingApprovalWindow) {
+      windowRole = 'floating-approval';
+    } else if (senderWin && [...screenPickOverlays.values()].includes(senderWin)) {
+      windowRole = 'screen-pick-overlay';
     } else if (senderWin) {
       for (const [aid, pw] of popoutWindows.entries()) {
         if (!pw.isDestroyed() && pw === senderWin) {
@@ -3201,6 +3472,7 @@ async function main(): Promise<void> {
         width: CALL_BAR_WIDTH,
         height: CALL_BAR_COMPACT_HEIGHT,
       });
+      win.setIgnoreMouseEvents(true, { forward: true });
       if (typeof win.showInactive === 'function') win.showInactive();
       else win.show();
     }
@@ -3470,6 +3742,100 @@ async function main(): Promise<void> {
   secureIpc.handle(IPC.SPOTLIGHT_DRAG_END, () => {
     spotlightDragSession = null;
   });
+  secureIpc.handle(
+    IPC.SPOTLIGHT_OPEN_WITH_BOT,
+    (_event, payload?: { agentId?: string; startPick?: boolean }) =>
+      openSpotlight({
+        agentId: typeof payload?.agentId === 'string' ? payload.agentId : undefined,
+        startPick: payload?.startPick,
+      }),
+  );
+
+  // Screen Pick Overlay (Point & Chat)
+  secureIpc.handle(
+    IPC.SCREEN_PICK_START,
+    (_event, opts?: { bot?: import('../shared/desktop-bridge.js').ScreenPickBotMeta | null; voiceActive?: boolean }) =>
+      screenPickController.start(opts),
+  );
+  secureIpc.handle(IPC.SCREEN_PICK_STOP, () => screenPickController.stop());
+  secureIpc.handle(
+    IPC.SCREEN_PICK_SET_BOT,
+    (_event, bot: import('../shared/desktop-bridge.js').ScreenPickBotMeta | null) =>
+      screenPickController.setBot(bot),
+  );
+  secureIpc.handle(IPC.SCREEN_PICK_UNSELECT, (_event, pickId: string) =>
+    screenPickController.unselect(String(pickId ?? '')),
+  );
+  secureIpc.handle(IPC.SCREEN_PICK_GET_STATE, () => screenPickController.getState());
+  secureIpc.on(IPC.SCREEN_PICK_OVERLAY_HOVER, (_event, rawPoint: unknown) => {
+    const point = rawPoint as { x?: number; y?: number } | undefined;
+    if (typeof point?.x === 'number' && typeof point?.y === 'number') {
+      void screenPickController.hoverAt({ x: point.x, y: point.y });
+    }
+  });
+  secureIpc.handle(
+    IPC.SCREEN_PICK_OVERLAY_PICK,
+    (_event, payload?: { point?: { x: number; y: number }; additive?: boolean }) => {
+      if (!payload?.point) return null;
+      return screenPickController.pickAt(payload.point, { additive: Boolean(payload.additive) });
+    },
+  );
+  secureIpc.handle(
+    IPC.SCREEN_PICK_OVERLAY_PICK_AREA,
+    (_event, payload?: { rect?: import('../shared/desktop-bridge.js').ScreenPickRect; additive?: boolean }) => {
+      if (!payload?.rect) return null;
+      return screenPickController.pickArea(payload.rect, { additive: Boolean(payload.additive) });
+    },
+  );
+  secureIpc.on(IPC.SCREEN_PICK_OVERLAY_TAB_SWITCH, (_event, rawDelta: unknown) => {
+    const dir: 1 | -1 = rawDelta === -1 ? -1 : 1;
+    if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+      spotlightWindow.webContents.send(IPC.SCREEN_PICK_TAB_SWITCH, dir);
+      spotlightWindow.focus();
+    }
+  });
+  secureIpc.on(IPC.SCREEN_PICK_OVERLAY_CANCEL, () => {
+    screenPickController.stop();
+  });
+
+  // Floating desktop CUA approval card
+  secureIpc.handle(IPC.FLOATING_APPROVAL_GET, () => ({ ...currentFloatingApprovalState }));
+  secureIpc.handle(
+    IPC.FLOATING_APPROVAL_SHOW,
+    async (_event, payload?: Omit<import('../shared/desktop-bridge.js').FloatingApprovalState, 'visible'>) => {
+      const win = await ensureFloatingApprovalWindow();
+      currentFloatingApprovalState = {
+        ...(payload ?? {}),
+        visible: true,
+      };
+      if (typeof win.showInactive === 'function') win.showInactive();
+      else win.show();
+      broadcastFloatingApprovalState();
+      return { ...currentFloatingApprovalState };
+    },
+  );
+  secureIpc.handle(IPC.FLOATING_APPROVAL_HIDE, () => {
+    currentFloatingApprovalState = { visible: false };
+    if (floatingApprovalWindow && !floatingApprovalWindow.isDestroyed()) {
+      floatingApprovalWindow.hide();
+    }
+    broadcastFloatingApprovalState();
+    return { ...currentFloatingApprovalState };
+  });
+  secureIpc.handle(
+    IPC.FLOATING_APPROVAL_RESOLVE,
+    (_event, payload: import('../shared/desktop-bridge.js').FloatingApprovalResolvePayload) => {
+      currentFloatingApprovalState = { visible: false };
+      if (floatingApprovalWindow && !floatingApprovalWindow.isDestroyed()) {
+        floatingApprovalWindow.hide();
+      }
+      broadcastFloatingApprovalState();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.FLOATING_APPROVAL_RESOLVED, payload);
+      }
+      return true;
+    },
+  );
   secureIpc.handle(IPC.SPOTLIGHT_GET_PREFS, async () => {
     const wayland = await probeWaylandGlobalShortcutsPortal(currentSpotlightShortcut);
     return {
@@ -3873,8 +4239,34 @@ async function main(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
       spellcheck: runtimeSettingsStore.get().spellCheckEnabled,
     },
+  });
+
+  // Strictly sandbox inline Shared Browser <webview> tags attached from the main window.
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    if (params.partition !== 'persist:rokbot-shared-browser') {
+      event.preventDefault();
+      return;
+    }
+    const rawSrc = String(params.src ?? 'about:blank').trim();
+    if (rawSrc !== 'about:blank' && rawSrc !== '') {
+      try {
+        const parsed = new URL(rawSrc);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          event.preventDefault();
+          return;
+        }
+      } catch {
+        event.preventDefault();
+        return;
+      }
+    }
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
   });
 
   mainWindow.webContents.session.setSpellCheckerEnabled(runtimeSettingsStore.get().spellCheckEnabled);

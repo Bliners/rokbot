@@ -245,7 +245,7 @@ export interface DesktopBootSnapshot {
     openAtLogin: boolean;
   };
   activeAccountId?: string | null;
-  windowRole?: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' | 'cua-indicator';
+  windowRole?: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' | 'cua-indicator' | 'screen-pick-overlay' | 'floating-approval';
   popoutAgentId?: string | null;
   popoutWorkbenchTabId?: string | null;
   popoutWorkbenchTitle?: string | null;
@@ -443,6 +443,101 @@ export interface DesktopSharedBrowserCookie {
   httpOnly?: boolean;
   sameSite?: 'Strict' | 'Lax' | 'None';
   expires?: number;
+}
+
+export interface ScreenPickRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ScreenPickElementInfo {
+  role?: string;
+  roleDescription?: string;
+  label?: string;
+  value?: string;
+  url?: string;
+  frame?: ScreenPickRect;
+}
+
+export interface ScreenPickTarget {
+  appName: string;
+  appBundleId?: string;
+  appPid?: number;
+  windowId?: number;
+  windowTitle?: string;
+  windowFrame: ScreenPickRect;
+  element?: ScreenPickElementInfo;
+  rect: ScreenPickRect;
+  label?: string;
+}
+
+export interface ScreenPickBotMeta {
+  agentId: string;
+  name: string;
+  color?: string;
+  avatarUrl?: string;
+}
+
+export interface ScreenPickItem {
+  pickId: string;
+  scope: 'element' | 'window' | 'area';
+  rect: ScreenPickRect;
+  displayId: string;
+  target: ScreenPickTarget;
+  screenshot: {
+    base64: string;
+    mimeType: 'image/png';
+    width: number;
+    height: number;
+    filename: string;
+  };
+  createdAtMs: number;
+}
+
+export interface ScreenPickOverlayState {
+  active: boolean;
+  voiceActive: boolean;
+  bot: ScreenPickBotMeta | null;
+  hover: ScreenPickTarget | null;
+  selections: ScreenPickItem[];
+  pointer: { x: number; y: number } | null;
+}
+
+export interface ScreenPickEventPayload {
+  item: ScreenPickItem;
+  mode: 'first' | 'replace' | 'add';
+  replaces: string[];
+}
+
+export interface FloatingApprovalState {
+  visible: boolean;
+  agentId?: string;
+  agentName?: string;
+  avatarColor?: string;
+  avatarShape?: string;
+  avatarStyle?: string;
+  avatarUrl?: string;
+  entryId?: string;
+  requestId?: string;
+  approvalType?: string;
+  title?: string;
+  subtitle?: string;
+  detail?: string;
+  caution?: string;
+  appName?: string;
+  tool?: string;
+}
+
+export interface FloatingApprovalResolvePayload {
+  agentId: string;
+  entryId: string;
+  requestId?: string;
+  approvalType: string;
+  decision: 'deny' | 'allow-once' | 'always';
+  appName?: string;
+  tool?: string;
 }
 
 export interface CuaDriverSnapshot {
@@ -756,6 +851,35 @@ export interface RokBotDesktopBridge {
     dragStart?(): Promise<{ x: number; y: number } | void>;
     dragMove?(): void | Promise<{ x: number; y: number } | void>;
     dragEnd?(): Promise<void>;
+    openWithBot?(agentId?: string, opts?: { startPick?: boolean }): Promise<boolean>;
+    onFocusAgent?(cb: (agentId: string) => void): Unsub;
+  };
+
+  screenPick?: {
+    start(opts?: { bot?: ScreenPickBotMeta | null; voiceActive?: boolean }): Promise<ScreenPickOverlayState>;
+    stop(): Promise<ScreenPickOverlayState>;
+    setBot(bot: ScreenPickBotMeta | null): Promise<ScreenPickOverlayState>;
+    unselect(pickId: string): Promise<boolean>;
+    getState(): Promise<ScreenPickOverlayState>;
+    overlayHover(point: { x: number; y: number }): void;
+    overlayPick(point: { x: number; y: number }, opts?: { additive?: boolean }): Promise<ScreenPickItem | null>;
+    overlayPickArea(rect: ScreenPickRect, opts?: { additive?: boolean }): Promise<ScreenPickItem | null>;
+    overlayTabSwitch(delta: 1 | -1): void;
+    overlayCancel(): void;
+    onStateChanged(cb: (state: ScreenPickOverlayState) => void): Unsub;
+    onPicked(cb: (payload: ScreenPickEventPayload) => void): Unsub;
+    onUnpicked(cb: (pickId: string) => void): Unsub;
+    onVoicePicked(cb: (item: ScreenPickItem) => void): Unsub;
+    onTabSwitch(cb: (delta: 1 | -1) => void): Unsub;
+  };
+
+  floatingApproval?: {
+    getState(): Promise<FloatingApprovalState>;
+    show(payload: Omit<FloatingApprovalState, 'visible'>): Promise<FloatingApprovalState>;
+    hide(): Promise<FloatingApprovalState>;
+    resolve(payload: FloatingApprovalResolvePayload): Promise<boolean>;
+    onStateChanged(cb: (state: FloatingApprovalState) => void): Unsub;
+    onResolved(cb: (payload: FloatingApprovalResolvePayload) => void): Unsub;
   };
 
   sharedBrowser?: {

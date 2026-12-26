@@ -44,6 +44,7 @@ import {
   type VncPointerMode,
   type VncStickyModifiers,
 } from './vnc-helpers';
+import { SharedBrowserStage } from './SharedBrowserStage';
 
 export interface QuickKeyDef {
   id: string;
@@ -199,6 +200,7 @@ export const CloudComputerModal: React.FC = () => {
   const [keysOpen, setKeysOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [stageMode, setStageMode] = useState<'vnc' | 'shared-browser'>('vnc');
   const [syncUrl, setSyncUrl] = useState('https://');
   const [syncDomains, setSyncDomains] = useState('');
   const [syncJson, setSyncJson] = useState('');
@@ -406,6 +408,7 @@ export const CloudComputerModal: React.FC = () => {
     setKeysOpen(false);
     setHelpOpen(false);
     setSyncOpen(false);
+    setStageMode('vnc');
     setSyncStatus(null);
     setClipboardText('');
     setRemoteClipboard('');
@@ -1111,6 +1114,37 @@ export const CloudComputerModal: React.FC = () => {
           className="flex items-center gap-2 shrink-0"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
+          {Boolean(getDesktopBridge()?.sharedBrowser) && (
+            <div
+              data-testid="computer-stage-mode-switch"
+              className="flex items-center gap-0.5 p-0.5 rounded-full bg-white/10 border border-white/10"
+            >
+              <button
+                type="button"
+                data-testid="computer-mode-vnc-btn"
+                onClick={() => setStageMode('vnc')}
+                className={`h-6 px-2.5 rounded-full text-[11.5px] font-medium cursor-pointer transition ${
+                  stageMode === 'vnc'
+                    ? 'bg-white text-[#141414]'
+                    : 'text-white/75 hover:text-white'
+                }`}
+              >
+                {bi('云桌面', 'Desktop', lang)}
+              </button>
+              <button
+                type="button"
+                data-testid="computer-mode-shared-browser-btn"
+                onClick={() => setStageMode('shared-browser')}
+                className={`h-6 px-2.5 rounded-full text-[11.5px] font-medium cursor-pointer transition ${
+                  stageMode === 'shared-browser'
+                    ? 'bg-white text-[#141414]'
+                    : 'text-white/75 hover:text-white'
+                }`}
+              >
+                {bi('共享浏览器登录', 'Shared Browser', lang)}
+              </button>
+            </div>
+          )}
           {hasActiveHandoff && !showControlBar && (
             <button
               type="button"
@@ -1198,7 +1232,14 @@ export const CloudComputerModal: React.FC = () => {
                 : 'min(100cqw, calc(100cqh * 1280 / 800))',
             }}
           >
-            {isLive ? (
+            {stageMode === 'shared-browser' && Boolean(getDesktopBridge()?.sharedBrowser) && agentId ? (
+              <SharedBrowserStage
+                agentId={agentId}
+                lang={lang}
+                initialUrl={syncUrl && syncUrl !== 'https://' ? syncUrl : 'https://www.google.com'}
+                onToast={(msg, tone) => pushToast(msg, tone)}
+              />
+            ) : isLive ? (
               <>
                 <iframe
                   ref={iframeRef}

@@ -15,9 +15,14 @@ import {
   type DesktopStagedAttachmentResult,
   type DesktopSwipeDirection,
   type DesktopUpdateInfo,
+  type FloatingApprovalResolvePayload,
+  type FloatingApprovalState,
   type HostConnectionState,
   type HostEvent,
   type RokBotDesktopBridge,
+  type ScreenPickEventPayload,
+  type ScreenPickItem,
+  type ScreenPickOverlayState,
   type SoundName,
   type Unsub,
   type WindowStateSnapshot,
@@ -72,6 +77,14 @@ const desktopMountDismissMenuListeners = new Set<() => void>();
 const callBarStateListeners = new Set<(s: DesktopCallBarState) => void>();
 const callBarActionListeners = new Set<(a: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision') => void>();
 const callBarTextListeners = new Set<(text: string) => void>();
+const spotlightFocusAgentListeners = new Set<(agentId: string) => void>();
+const screenPickStateListeners = new Set<(state: ScreenPickOverlayState) => void>();
+const screenPickPickedListeners = new Set<(payload: ScreenPickEventPayload) => void>();
+const screenPickUnpickedListeners = new Set<(pickId: string) => void>();
+const screenPickVoicePickedListeners = new Set<(item: ScreenPickItem) => void>();
+const screenPickTabSwitchListeners = new Set<(delta: 1 | -1) => void>();
+const floatingApprovalStateListeners = new Set<(state: FloatingApprovalState) => void>();
+const floatingApprovalResolvedListeners = new Set<(payload: FloatingApprovalResolvePayload) => void>();
 const downloadEventListeners = new Set<(e: DesktopDownloadEvent) => void>();
 
 // Play notification sounds (built-in WAV base64 or custom audio data URL) in the renderer context.
@@ -199,6 +212,38 @@ ipcRenderer.on(
 
 ipcRenderer.on(IPC.CALL_BAR_TEXT_EVENT, (_event, text: string) => {
   for (const cb of callBarTextListeners) cb(text);
+});
+
+ipcRenderer.on(IPC.SPOTLIGHT_FOCUS_AGENT, (_event, agentId: string) => {
+  for (const cb of spotlightFocusAgentListeners) cb(agentId);
+});
+
+ipcRenderer.on(IPC.SCREEN_PICK_STATE_CHANGED, (_event, state: ScreenPickOverlayState) => {
+  for (const cb of screenPickStateListeners) cb(state);
+});
+
+ipcRenderer.on(IPC.SCREEN_PICK_PICKED, (_event, payload: ScreenPickEventPayload) => {
+  for (const cb of screenPickPickedListeners) cb(payload);
+});
+
+ipcRenderer.on(IPC.SCREEN_PICK_UNPICKED, (_event, pickId: string) => {
+  for (const cb of screenPickUnpickedListeners) cb(pickId);
+});
+
+ipcRenderer.on(IPC.SCREEN_PICK_VOICE_PICKED, (_event, item: ScreenPickItem) => {
+  for (const cb of screenPickVoicePickedListeners) cb(item);
+});
+
+ipcRenderer.on(IPC.SCREEN_PICK_TAB_SWITCH, (_event, delta: 1 | -1) => {
+  for (const cb of screenPickTabSwitchListeners) cb(delta);
+});
+
+ipcRenderer.on(IPC.FLOATING_APPROVAL_STATE_CHANGED, (_event, state: FloatingApprovalState) => {
+  for (const cb of floatingApprovalStateListeners) cb(state);
+});
+
+ipcRenderer.on(IPC.FLOATING_APPROVAL_RESOLVED, (_event, payload: FloatingApprovalResolvePayload) => {
+  for (const cb of floatingApprovalResolvedListeners) cb(payload);
 });
 
 ipcRenderer.on(IPC.FILES_DOWNLOAD_EVENT, (_event, payload: DesktopDownloadEvent) => {
@@ -601,6 +646,43 @@ const bridge: RokBotDesktopBridge = {
       ipcRenderer.send(IPC.SPOTLIGHT_DRAG_MOVE);
     },
     dragEnd: () => ipcRenderer.invoke(IPC.SPOTLIGHT_DRAG_END),
+    openWithBot: (agentId, opts) =>
+      ipcRenderer.invoke(IPC.SPOTLIGHT_OPEN_WITH_BOT, { agentId, ...(opts ?? {}) }),
+    onFocusAgent: (cb) => addListener(spotlightFocusAgentListeners, cb),
+  },
+
+  screenPick: {
+    start: (opts) => ipcRenderer.invoke(IPC.SCREEN_PICK_START, opts),
+    stop: () => ipcRenderer.invoke(IPC.SCREEN_PICK_STOP),
+    setBot: (bot) => ipcRenderer.invoke(IPC.SCREEN_PICK_SET_BOT, bot),
+    unselect: (pickId) => ipcRenderer.invoke(IPC.SCREEN_PICK_UNSELECT, pickId),
+    getState: () => ipcRenderer.invoke(IPC.SCREEN_PICK_GET_STATE),
+    overlayHover: (point) => {
+      ipcRenderer.send(IPC.SCREEN_PICK_OVERLAY_HOVER, point);
+    },
+    overlayPick: (point, opts) => ipcRenderer.invoke(IPC.SCREEN_PICK_OVERLAY_PICK, { point, ...(opts ?? {}) }),
+    overlayPickArea: (rect, opts) =>
+      ipcRenderer.invoke(IPC.SCREEN_PICK_OVERLAY_PICK_AREA, { rect, ...(opts ?? {}) }),
+    overlayTabSwitch: (delta) => {
+      ipcRenderer.send(IPC.SCREEN_PICK_OVERLAY_TAB_SWITCH, delta);
+    },
+    overlayCancel: () => {
+      ipcRenderer.send(IPC.SCREEN_PICK_OVERLAY_CANCEL);
+    },
+    onStateChanged: (cb) => addListener(screenPickStateListeners, cb),
+    onPicked: (cb) => addListener(screenPickPickedListeners, cb),
+    onUnpicked: (cb) => addListener(screenPickUnpickedListeners, cb),
+    onVoicePicked: (cb) => addListener(screenPickVoicePickedListeners, cb),
+    onTabSwitch: (cb) => addListener(screenPickTabSwitchListeners, cb),
+  },
+
+  floatingApproval: {
+    getState: () => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_GET),
+    show: (payload) => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_SHOW, payload),
+    hide: () => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_HIDE),
+    resolve: (payload) => ipcRenderer.invoke(IPC.FLOATING_APPROVAL_RESOLVE, payload),
+    onStateChanged: (cb) => addListener(floatingApprovalStateListeners, cb),
+    onResolved: (cb) => addListener(floatingApprovalResolvedListeners, cb),
   },
 
   sharedBrowser: {

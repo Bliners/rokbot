@@ -2,7 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { Keyboard, RotateCcw } from 'lucide-react';
 import { bi, type Lang } from '@/lib/i18n';
 
-export const DEFAULT_SPOTLIGHT_SHORTCUT = 'CmdOrCtrl+Shift+Space';
+export const DEFAULT_SPOTLIGHT_SHORTCUT =
+  typeof navigator !== 'undefined' && /Linux/i.test(navigator.userAgent || '')
+    ? 'Control+Alt+Space'
+    : 'Alt+Space';
 
 export interface ShortcutRecorderProps {
   value: string;

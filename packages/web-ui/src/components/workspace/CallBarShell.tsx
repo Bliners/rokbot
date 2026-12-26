@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Crosshair,
   Eye,
   EyeOff,
   GripVertical,
@@ -64,6 +65,7 @@ export const CallBarShell: React.FC = () => {
     }
     const bridge = getDesktopBridge();
     if (!bridge?.callBar) return;
+    void bridge.callBar.setInteractive(false).catch(() => undefined);
     void bridge.callBar.getState().then(setState).catch(() => undefined);
     const unsubState = bridge.callBar.onStateChanged(setState);
     const unsubAction = bridge.callBar.onAction((action) => {
@@ -103,6 +105,12 @@ export const CallBarShell: React.FC = () => {
         ? CALL_BAR_CAPTION_HEIGHT
         : CALL_BAR_COMPACT_HEIGHT;
 
+    if (chatOpen || isDragging) {
+      void bridge.callBar.setInteractive(true).catch(() => undefined);
+    } else {
+      void bridge.callBar.setInteractive(false).catch(() => undefined);
+    }
+
     void Promise.resolve(
       bridge.callBar.resize(CALL_BAR_WIDTH, targetHeight, { focusable: chatOpen }),
     )
@@ -123,7 +131,7 @@ export const CallBarShell: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isVisible, chatOpen, hasCaption]);
+  }, [isVisible, chatOpen, hasCaption, isDragging]);
 
   useEffect(() => {
     if (!chatOpen) return;
@@ -279,6 +287,14 @@ export const CallBarShell: React.FC = () => {
     >
       <div
         data-testid="call-bar-pill"
+        onPointerEnter={() => {
+          void getDesktopBridge()?.callBar?.setInteractive(true).catch(() => undefined);
+        }}
+        onPointerLeave={() => {
+          if (!chatOpen && !isDraggingRef.current) {
+            void getDesktopBridge()?.callBar?.setInteractive(false).catch(() => undefined);
+          }
+        }}
         onPointerDown={handlePillPointerDown}
         onPointerMove={handlePillPointerMove}
         onPointerUp={finishPillDrag}
@@ -345,6 +361,30 @@ export const CallBarShell: React.FC = () => {
           >
             {state.screenVisionEnabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
           </button>
+          {getDesktopBridge()?.screenPick && (
+            <button
+              type="button"
+              data-testid="call-bar-pick-btn"
+              data-no-drag="true"
+              title={bi('指点屏幕给 Bot 看', 'Point at screen for Bot', lang)}
+              onClick={() => {
+                void getDesktopBridge()?.screenPick?.start({
+                  voiceActive: true,
+                  bot: state.agentId
+                    ? {
+                        agentId: state.agentId,
+                        name: state.agentName || 'RokBot',
+                        color: state.avatarColor,
+                        avatarUrl: state.avatarUrl,
+                      }
+                    : null,
+                });
+              }}
+              className="w-7 h-7 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-3)] hover:text-[var(--rok-text-primary)] flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             data-testid="call-bar-chat-btn"
@@ -380,6 +420,9 @@ export const CallBarShell: React.FC = () => {
       {chatOpen && (
         <div
           data-testid="call-bar-chat-popover"
+          onPointerEnter={() => {
+            void getDesktopBridge()?.callBar?.setInteractive(true).catch(() => undefined);
+          }}
           className="w-[392px] h-[340px] rounded-[20px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_12px_34px_rgba(0,0,0,0.18)] flex flex-col overflow-hidden shrink-0"
         >
           <div className="px-3.5 py-2 border-b border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 shrink-0">

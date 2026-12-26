@@ -184,6 +184,7 @@ func handleScreenshot(_ flags: [String: String]) -> Never {
     let targetWidth = flags["target-width"].flatMap { Int($0) }
     let requestedDisplayID = flags["display-id"].flatMap { UInt32($0) }
     let requestedWindowID = flags["window-id"].flatMap { UInt32($0) }
+    let excludePid = flags["exclude-pid"].flatMap { pid_t($0) }
 
     let displays = currentDisplays()
     let chosenMeta = displays.first {
@@ -217,7 +218,10 @@ func handleScreenshot(_ flags: [String: String]) -> Never {
                     captured = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                     engineUsed = "screen-capture-kit"
                 } else if let targetDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first {
-                    let filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
+                    let excludedWindows: [SCWindow] = excludePid.map { pid in
+                        content.windows.filter { $0.owningApplication?.processID == pid }
+                    } ?? []
+                    let filter = SCContentFilter(display: targetDisplay, excludingWindows: excludedWindows)
                     let config = SCStreamConfiguration()
                     config.width = max(1, Int(round(Double(targetDisplay.width) * scaleFactor)))
                     config.height = max(1, Int(round(Double(targetDisplay.height) * scaleFactor)))
@@ -453,6 +457,174 @@ func handleAxPress(_ flags: [String: String]) -> Never {
     ])
 }
 
+// MARK: - Point & Area Screen Inspection (Point & Chat)
+
+struct CGWindowInfoEntry {
+    let windowId: Int
+    let pid: pid_t
+    let appName: String
+    let bundleId: String?
+    let title: String
+    let frame: CGRect
+}
+
+func rectDict(_ rect: CGRect) -> [String: Int] {
+    return [
+        "x": Int(round(rect.origin.x)),
+        "y": Int(round(rect.origin.y)),
+        "width": Int(round(rect.size.width)),
+        "height": Int(round(rect.size.height)),
+    ]
+}
+
+func onScreenNormalWindows(excludePid: pid_t?) -> [CGWindowInfoEntry] {
+    guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        return []
+    }
+    var out: [CGWindowInfoEntry] = []
+    for entry in rawList {
+        guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+        guard let pidNum = entry[kCGWindowOwnerPID as String] as? Int else { continue }
+        let pid = pid_t(pidNum)
+        if let ex = excludePid, ex > 0, pid == ex { continue }
+        if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
+        guard let boundsDict = entry[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+              rect.width >= 20,
+              rect.height >= 20 else {
+            continue
+        }
+        let ownerName = (entry[kCGWindowOwnerName as String] as? String) ?? ""
+        if ownerName == "Window Server" || ownerName == "Dock" || ownerName == "SystemUIServer" {
+            continue
+        }
+        let winId = (entry[kCGWindowNumber as String] as? Int) ?? 0
+        let title = (entry[kCGWindowName as String] as? String) ?? ""
+        let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        out.append(CGWindowInfoEntry(
+            windowId: winId,
+            pid: pid,
+            appName: ownerName,
+            bundleId: bundleId,
+            title: title,
+            frame: rect
+        ))
+    }
+    return out
+}
+
+func windowTargetDict(_ win: CGWindowInfoEntry) -> [String: Any] {
+    var d: [String: Any] = [
+        "appName": win.appName,
+        "appPid": Int(win.pid),
+        "windowId": win.windowId,
+        "windowTitle": win.title,
+        "windowFrame": rectDict(win.frame),
+    ]
+    if let b = win.bundleId, !b.isEmpty {
+        d["appBundleId"] = b
+    }
+    return d
+}
+
+func axUrlString(_ el: AXUIElement) -> String? {
+    var val: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, kAXURLAttribute as CFString, &val) == .success, let v = val else {
+        return nil
+    }
+    if let url = v as? URL { return url.absoluteString }
+    if let nsUrl = v as? NSURL { return nsUrl.absoluteString }
+    if let str = v as? String { return str }
+    return nil
+}
+
+func handleInspectPoint(_ flags: [String: String]) -> Never {
+    guard let xStr = flags["x"], let yStr = flags["y"],
+          let x = Double(xStr), let y = Double(yStr) else {
+        emitError("inspect-point requires --x and --y")
+    }
+    let excludePid = flags["exclude-pid"].flatMap { pid_t($0) }
+    let pt = CGPoint(x: x, y: y)
+    let windows = onScreenNormalWindows(excludePid: excludePid)
+    guard let hitWin = windows.first(where: { $0.frame.contains(pt) }) else {
+        emitJSON(["ok": true, "target": NSNull()])
+    }
+    var target = windowTargetDict(hitWin)
+
+    if AXIsProcessTrusted() {
+        let appEl = AXUIElementCreateApplication(hitWin.pid)
+        var hitEl: AXUIElement?
+        if AXUIElementCopyElementAtPosition(appEl, Float(x), Float(y), &hitEl) == .success,
+           let el = hitEl {
+            let role = axString(el, kAXRoleAttribute as CFString) ?? ""
+            let roleDesc = axString(el, kAXRoleDescriptionAttribute as CFString)
+            let title = axString(el, kAXTitleAttribute as CFString)
+            let desc = axString(el, kAXDescriptionAttribute as CFString)
+            let label = (title?.isEmpty == false ? title : desc)
+            let value = axString(el, kAXValueAttribute as CFString).map { String($0.prefix(400)) }
+            let url = axUrlString(el)
+            var elDict: [String: Any] = [:]
+            if !role.isEmpty { elDict["role"] = role }
+            if let rd = roleDesc, !rd.isEmpty { elDict["roleDescription"] = rd }
+            if let l = label, !l.isEmpty { elDict["label"] = l }
+            if let v = value, !v.isEmpty { elDict["value"] = v }
+            if let u = url, !u.isEmpty { elDict["url"] = u }
+
+            if let f = axFrame(el), f.width >= 8, f.height >= 8 {
+                let clipped = f.intersection(hitWin.frame)
+                if !clipped.isNull && clipped.width >= 8 && clipped.height >= 8 {
+                    let winArea = max(1.0, hitWin.frame.width * hitWin.frame.height)
+                    let elArea = clipped.width * clipped.height
+                    if elArea < winArea * 0.995 || elArea >= 64 {
+                        elDict["frame"] = rectDict(clipped)
+                    }
+                }
+            }
+            if !elDict.isEmpty {
+                target["element"] = elDict
+            }
+        }
+    }
+
+    emitJSON([
+        "ok": true,
+        "target": target,
+        "axTrusted": AXIsProcessTrusted(),
+    ])
+}
+
+func handleInspectArea(_ flags: [String: String]) -> Never {
+    guard let xStr = flags["x"], let yStr = flags["y"],
+          let wStr = flags["width"], let hStr = flags["height"],
+          let x = Double(xStr), let y = Double(yStr),
+          let w = Double(wStr), let h = Double(hStr),
+          w > 0, h > 0 else {
+        emitError("inspect-area requires --x, --y, --width, --height (> 0)")
+    }
+    let excludePid = flags["exclude-pid"].flatMap { pid_t($0) }
+    let area = CGRect(x: x, y: y, width: w, height: h)
+    let windows = onScreenNormalWindows(excludePid: excludePid)
+    var bestWin: CGWindowInfoEntry? = nil
+    var bestOverlap: Double = 0
+    for win in windows {
+        let inter = win.frame.intersection(area)
+        if !inter.isNull && !inter.isEmpty {
+            let overlap = Double(inter.width * inter.height)
+            if overlap > bestOverlap {
+                bestOverlap = overlap
+                bestWin = win
+            }
+        }
+    }
+    guard let chosen = bestWin else {
+        emitJSON(["ok": true, "target": NSNull()])
+    }
+    emitJSON([
+        "ok": true,
+        "target": windowTargetDict(chosen),
+    ])
+}
+
 // MARK: - Entry Point
 
 let parsed = parseArgs(CommandLine.arguments)
@@ -467,6 +639,10 @@ case "ui-tree":
     handleUiTree(parsed.flags)
 case "ax-press":
     handleAxPress(parsed.flags)
+case "inspect-point":
+    handleInspectPoint(parsed.flags)
+case "inspect-area":
+    handleInspectArea(parsed.flags)
 default:
     emitError("Unknown command: \(parsed.command)")
 }

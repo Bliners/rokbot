@@ -64,6 +64,7 @@ export const DesktopMountShell: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [usageVersion, setUsageVersion] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [gazeOffset, setGazeOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [align, setAlign] = useState<{
     horizontalAlign: 'left' | 'right';
     verticalAlign: 'top' | 'bottom';
@@ -200,6 +201,22 @@ export const DesktopMountShell: React.FC = () => {
     agents.find((a) => !a.isGroup) ??
     null;
 
+  const openQuickAsk = () => {
+    const bridge = getDesktopBridge();
+    if (activeAgent) {
+      recordBotUsage(activeAgent.id);
+      setUsageVersion((v) => v + 1);
+    }
+    if (bridge?.spotlight?.openWithBot) {
+      void bridge.spotlight.openWithBot(activeAgent?.id, { startPick: true });
+    } else if (bridge?.window?.toggleSpotlight) {
+      void bridge.window.toggleSpotlight();
+    } else {
+      openMainChat();
+    }
+    setMenuOpen(false);
+  };
+
   const openMainChat = () => {
     const bridge = getDesktopBridge();
     if (activeAgent) {
@@ -292,7 +309,7 @@ export const DesktopMountShell: React.FC = () => {
       void getDesktopBridge()?.callBar?.sendAction('focus-chat');
       return;
     }
-    openMainChat();
+    openQuickAsk();
   };
 
   const avatarState = isCallActive
@@ -323,6 +340,13 @@ export const DesktopMountShell: React.FC = () => {
           setMenuOpen(false);
         }
       }}
+      onPointerMove={(e) => {
+        if (isDragging) return;
+        const nx = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 6;
+        const ny = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 6;
+        setGazeOffset({ x: Math.max(-4, Math.min(4, nx)), y: Math.max(-4, Math.min(4, ny)) });
+      }}
+      onPointerLeave={() => setGazeOffset({ x: 0, y: 0 })}
       className={`h-screen w-screen bg-transparent select-none overflow-hidden flex ${outerAlignClass} ${paddingClass} ${
         isDragging ? 'cursor-grabbing' : ''
       }`}
@@ -336,8 +360,8 @@ export const DesktopMountShell: React.FC = () => {
             type="button"
             data-testid="desktop-mount-avatar-btn"
             title={bi(
-              `${activeAgent?.name ?? 'RokBot'} · 左键打开对话，右键切换 Bot`,
-              `${activeAgent?.name ?? 'RokBot'} · Click to chat, right-click to switch`,
+              `${activeAgent?.name ?? 'RokBot'} · 左键指点快问，右键切换 Bot`,
+              `${activeAgent?.name ?? 'RokBot'} · Click for Quick Ask, right-click to switch`,
               lang,
             )}
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
@@ -356,8 +380,13 @@ export const DesktopMountShell: React.FC = () => {
             }`}
           >
             <span
+              style={{
+                transform: isDragging
+                  ? 'scale(1.05)'
+                  : `translate(${gazeOffset.x.toFixed(1)}px, ${gazeOffset.y.toFixed(1)}px)`,
+              }}
               className={`inline-flex items-center justify-center [filter:drop-shadow(0_6px_12px_rgba(0,0,0,0.22))] transition-transform duration-150 ${
-                isDragging ? 'scale-105' : 'hover:scale-105'
+                isDragging ? '' : 'hover:scale-105'
               }`}
             >
               <RokBotLivingAvatar
@@ -468,10 +497,19 @@ export const DesktopMountShell: React.FC = () => {
             <div className="border-t border-[var(--rok-border-subtle)] pt-1 space-y-0.5">
               <button
                 type="button"
-                onClick={openMainChat}
+                data-testid="desktop-mount-quick-ask-btn"
+                onClick={openQuickAsk}
                 className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-left cursor-pointer"
               >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>{bi('指点快问', 'Point & Ask', lang)}</span>
+              </button>
+              <button
+                type="button"
+                onClick={openMainChat}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] text-left cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-75" />
                 <span>{bi('打开独立对话', 'Open chat window', lang)}</span>
               </button>
               <button

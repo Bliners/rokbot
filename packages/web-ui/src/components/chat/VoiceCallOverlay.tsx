@@ -1610,11 +1610,35 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     const unsubText = callBar.onTextInput?.((text) => {
       sendVoiceTextRef.current(text);
     });
+    const unsubVoicePick = getDesktopBridge()?.screenPick?.onVoicePicked?.((item) => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !item?.screenshot?.base64) return;
+      const appLabel = item.target?.appName
+        ? `${item.target.appName}${item.target.label ? ` — ${item.target.label}` : ''}`
+        : 'screen region';
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'input_image.update',
+            image: `data:image/png;base64,${item.screenshot.base64}`,
+            note: `A picture of what the caller just picked on their screen (${appLabel}).`,
+          }),
+        );
+        void callBar
+          .updateState({
+            caption: `已发送屏幕选区给 ${agent?.name || 'Bot'}（${appLabel}）`,
+          })
+          .catch(() => undefined);
+      } catch {
+        // ignore transient WS send errors
+      }
+    });
     return () => {
       unsubAction();
       unsubText?.();
+      unsubVoicePick?.();
     };
-  }, [agentId, setVoiceCallAgentId, toggleScreenVision]);
+  }, [agentId, agent?.name, setVoiceCallAgentId, toggleScreenVision]);
 
   if (!agentId || !agent) return null;
 

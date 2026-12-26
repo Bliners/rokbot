@@ -281,6 +281,103 @@ export const WorkspacePage: React.FC = () => {
     };
   }, [hydrateFromCache, loadAgents, refreshHostContext]);
 
+  // Surface pending local CUA / computer approval requests in an always-on-top floating desktop card
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    const fa = bridge?.floatingApproval;
+    if (!fa) return;
+    let lastShownEntryId: string | null = null;
+    const syncPending = () => {
+      const chatState = useChatStore.getState();
+      const rosterState = useRosterStore.getState();
+      let found: {
+        agentId: string;
+        entryId: string;
+        requestId?: string;
+        approvalType: string;
+        title?: string;
+        subtitle?: string;
+        detail?: string;
+        caution?: string;
+      } | null = null;
+      for (const [aid, list] of Object.entries(chatState.entriesByAgent)) {
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          const item = list[i] as Record<string, unknown> | undefined;
+          if (!item) continue;
+          const kind = String(item.kind ?? '');
+          const status = String(item.status ?? '');
+          const approvalType = String(item.approvalType ?? '').toLowerCase();
+          const isComputerApproval =
+            kind === 'approval' &&
+            status === 'pending' &&
+            (approvalType.includes('computer') ||
+              approvalType.includes('cua') ||
+              approvalType.includes('local') ||
+              approvalType.includes('shell') ||
+              approvalType.includes('exec'));
+          if (isComputerApproval) {
+            found = {
+              agentId: aid,
+              entryId: String(item.id ?? ''),
+              ...(typeof item.requestId === 'string' ? { requestId: item.requestId } : {}),
+              approvalType: String(item.approvalType ?? 'computer'),
+              ...(typeof item.title === 'string' ? { title: item.title } : {}),
+              ...(typeof item.subtitle === 'string' ? { subtitle: item.subtitle } : {}),
+              ...(typeof item.detail === 'string'
+                ? { detail: item.detail }
+                : typeof item.command === 'string'
+                  ? { detail: item.command }
+                  : {}),
+              ...(typeof item.caution === 'string' ? { caution: item.caution } : {}),
+            };
+            break;
+          }
+        }
+        if (found) break;
+      }
+      const unfocused = typeof document !== 'undefined' ? !document.hasFocus() || document.hidden : false;
+      const cuaRunning = Boolean(useUiStore.getState().cuaStatus?.running);
+      if (found && (unfocused || cuaRunning)) {
+        if (lastShownEntryId !== found.entryId) {
+          lastShownEntryId = found.entryId;
+          const ag = rosterState.agents.find((a) => a.id === found!.agentId);
+          void fa
+            .show({
+              agentId: found.agentId,
+              agentName: ag?.name,
+              avatarColor: ag?.avatarColor,
+              avatarShape: ag?.avatarShape,
+              avatarStyle: ag?.avatarStyle,
+              avatarUrl: ag?.avatarUrl ?? undefined,
+              entryId: found.entryId,
+              requestId: found.requestId,
+              approvalType: found.approvalType,
+              title: found.title,
+              subtitle: found.subtitle,
+              detail: found.detail,
+              caution: found.caution,
+            })
+            .catch(() => undefined);
+        }
+      } else if (lastShownEntryId !== null && !found) {
+        lastShownEntryId = null;
+        void fa.hide().catch(() => undefined);
+      }
+    };
+    const unsubChat = useChatStore.subscribe(syncPending);
+    const unsubResolved = fa.onResolved(() => {
+      lastShownEntryId = null;
+      void useChatStore.getState().refreshTail(useRosterStore.getState().selectedAgentId || '');
+    });
+    window.addEventListener('blur', syncPending);
+    syncPending();
+    return () => {
+      unsubChat();
+      unsubResolved();
+      window.removeEventListener('blur', syncPending);
+    };
+  }, []);
+
   // Quiet background update check on session mount (Electron + Web)
   useEffect(() => {
     const bridge = getDesktopBridge();

@@ -1,26 +1,37 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
   Check,
   ChevronDown,
+  Crosshair,
+  ExternalLink,
   Loader2,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
-import { generateNonce } from '@/stores/chat-store';
+import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { api } from '@/transport';
-import { getDesktopBridge } from '@/transport/desktop-bridge';
+import {
+  getDesktopBridge,
+  type ScreenPickBotMeta,
+  type ScreenPickItem,
+} from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
+import { MarkdownContent } from '@/components/chat/MarkdownContent';
 
 const DRAG_THRESHOLD_PX = 4;
 const SPOTLIGHT_WIDTH = 640;
 const SPOTLIGHT_COMPACT_HEIGHT = 172;
-const SPOTLIGHT_PICKER_HEIGHT = 396;
-const SEND_TIMEOUT_MS = 12_000;
+const SPOTLIGHT_WITH_PICKS_HEIGHT = 248;
+const SPOTLIGHT_PICKER_HEIGHT = 408;
+const SPOTLIGHT_CHAT_HEIGHT = 500;
+const SEND_TIMEOUT_MS = 18_000;
 const BOT_USAGE_STORAGE_KEY = 'rokbot.desktopMount.usage.v1';
+const EMPTY_ENTRIES: never[] = [];
 
 function readUsageCounts(): Record<string, number> {
   try {
@@ -66,12 +77,45 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
+function formatPicksContextHeader(picks: readonly ScreenPickItem[]): string {
+  if (picks.length === 0) return '';
+  return picks
+    .map((p, idx) => {
+      const bits: string[] = [];
+      if (p.target?.appName) bits.push(p.target.appName);
+      if (p.target?.windowTitle) bits.push(p.target.windowTitle);
+      const label = p.target?.element?.label || p.target?.element?.roleDescription || p.target?.element?.role;
+      if (label) bits.push(`element: ${label}`);
+      if (p.target?.element?.url) bits.push(`url: ${p.target.element.url}`);
+      const size = `${Math.round(p.rect.width)}x${Math.round(p.rect.height)}`;
+      const title = bits.length > 0 ? bits.join(' — ') : 'Screen region';
+      const val = p.target?.element?.value?.trim();
+      const extra = val ? ` | text: ${JSON.stringify(val.slice(0, 180))}` : '';
+      return `[Screen Context #${idx + 1}: ${title} (${size})${extra}]`;
+    })
+    .join('\n');
+}
+
+function extractEntryText(entry: unknown): string {
+  if (!entry || typeof entry !== 'object') return '';
+  const rec = entry as Record<string, unknown>;
+  if (typeof rec.text === 'string' && rec.text.trim()) return rec.text;
+  if (typeof rec.body === 'string' && rec.body.trim()) return rec.body;
+  if (Array.isArray(rec.content)) {
+    return rec.content
+      .map((part) => (typeof part === 'string' ? part : typeof (part as { text?: unknown })?.text === 'string' ? String((part as { text: string }).text) : ''))
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
 /**
- * Sleek Raycast/ChatGPT-style floating Quick Ask composer (Spotlight).
- * - Crisp solid surface (no muddy backdrop-blur rectangle on transparent Electron windows).
- * - Never vanishes when clicking outside into another app; closes via Esc, ×, shortcut, or after send.
- * - Whole card surface acts as a smooth drag handle (excluding interactive controls).
- * - Inline sending / sent / error feedback with timeout protection and non-blocking popout handoff.
+ * Grok Bot 1.15.1-aligned Point & Chat floating composer (Spotlight).
+ * - Works alongside the transparent full-screen `ScreenPickOverlayShell`.
+ * - Press Tab / Shift+Tab to cycle Bots instantaneously, updating the overlay's color & avatar.
+ * - Selected screen elements/areas appear as removable PNG thumbnail cards above the input.
+ * - Sending keeps the card open and expands an inline conversation transcript for follow-ups.
  */
 export const SpotlightShell: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -84,19 +128,29 @@ export const SpotlightShell: React.FC = () => {
   const [prompt, setPrompt] = useState('');
   const [targetAgentId, setTargetAgentId] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickModeActive, setPickModeActive] = useState(false);
+  const [picks, setPicks] = useState<ScreenPickItem[]>([]);
+  const [chatExpanded, setChatExpanded] = useState(false);
+  const [sessionStartSeq, setSessionStartSeq] = useState<number>(0);
   const [sending, setSending] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [switchedFlash, setSwitchedFlash] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{
     tone: 'sending' | 'sent' | 'error';
     text: string;
   } | null>(null);
 
+  const entries = useChatStore((s) => (targetAgentId ? s.entriesByAgent[targetAgentId] ?? EMPTY_ENTRIES : EMPTY_ENTRIES));
+  const openChat = useChatStore((s) => s.openChat);
+  const refreshTail = useChatStore((s) => s.refreshTail);
+
   const inputRef = useRef<HTMLInputElement>(null);
+  const transcriptEndRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
   const didDragRef = useRef(false);
   const dragOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rafRef = useRef<number | null>(null);
-  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -110,23 +164,10 @@ export const SpotlightShell: React.FC = () => {
     window.addEventListener('focus', onWindowFocus);
     return () => {
       window.removeEventListener('focus', onWindowFocus);
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      if (dismissTimerRef.current !== null) {
-        clearTimeout(dismissTimerRef.current);
-        dismissTimerRef.current = null;
-      }
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
     };
   }, [refreshHostContext, loadAgents, loadModelSummary]);
-
-  useEffect(() => {
-    void getDesktopBridge()?.spotlight?.resize?.(
-      SPOTLIGHT_WIDTH,
-      pickerOpen ? SPOTLIGHT_PICKER_HEIGHT : SPOTLIGHT_COMPACT_HEIGHT,
-    );
-  }, [pickerOpen]);
 
   const sortedAgents = useMemo(() => {
     const usage = readUsageCounts();
@@ -171,10 +212,130 @@ export const SpotlightShell: React.FC = () => {
     if (main) setTargetAgentId(main);
   }, [sortedAgents, hostSettings.mainAgentId, targetAgentId]);
 
+  const buildBotMeta = useCallback((agent: typeof selectedAgent): ScreenPickBotMeta | null => {
+    if (!agent) return null;
+    return {
+      agentId: agent.id,
+      name: agent.name,
+      color: agent.avatarColor || undefined,
+      avatarUrl: agent.avatarUrl || undefined,
+    };
+  }, []);
+
+  // Sync active Bot color/avatar to screen pick overlay immediately
+  useEffect(() => {
+    const sp = getDesktopBridge()?.screenPick;
+    if (!sp || !selectedAgent) return;
+    void sp.setBot(buildBotMeta(selectedAgent)).catch(() => undefined);
+  }, [selectedAgent, buildBotMeta]);
+
+  const cycleBot = useCallback(
+    (delta: 1 | -1) => {
+      if (sortedAgents.length <= 1) return;
+      const idx = sortedAgents.findIndex((a) => a.id === targetAgentId);
+      const nextIdx =
+        idx < 0
+          ? delta === 1
+            ? 0
+            : sortedAgents.length - 1
+          : (idx + delta + sortedAgents.length) % sortedAgents.length;
+      const next = sortedAgents[nextIdx];
+      if (!next) return;
+      setTargetAgentId(next.id);
+      setSwitchedFlash(next.name);
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = setTimeout(() => setSwitchedFlash(null), 900);
+      void getDesktopBridge()?.screenPick?.setBot?.(buildBotMeta(next)).catch(() => undefined);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    [sortedAgents, targetAgentId, buildBotMeta],
+  );
+
+  // Subscribe to screen-pick overlay & focus-agent events
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    const unsubState = bridge.screenPick?.onStateChanged?.((st) => {
+      setPickModeActive(Boolean(st.active));
+    });
+    const unsubPicked = bridge.screenPick?.onPicked?.(({ item, mode, replaces }) => {
+      setPicks((prev) => {
+        if (mode === 'add') return [...prev.filter((p) => p.pickId !== item.pickId), item];
+        const drop = new Set(replaces);
+        return [...prev.filter((p) => !drop.has(p.pickId) && p.pickId !== item.pickId), item];
+      });
+      requestAnimationFrame(() => inputRef.current?.focus());
+    });
+    const unsubUnpicked = bridge.screenPick?.onUnpicked?.((pickId) => {
+      setPicks((prev) => prev.filter((p) => p.pickId !== pickId));
+    });
+    const unsubTab = bridge.screenPick?.onTabSwitch?.((delta) => {
+      cycleBot(delta);
+    });
+    const unsubFocusAgent = bridge.spotlight?.onFocusAgent?.((agentId) => {
+      if (agentId) {
+        setTargetAgentId(agentId);
+        setChatExpanded(false);
+        setPicks([]);
+        setStatusMsg(null);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
+    });
+    void bridge.screenPick?.getState?.().then((st) => setPickModeActive(Boolean(st?.active))).catch(() => undefined);
+    return () => {
+      unsubState?.();
+      unsubPicked?.();
+      unsubUnpicked?.();
+      unsubTab?.();
+      unsubFocusAgent?.();
+    };
+  }, [cycleBot]);
+
+  // Dynamic height resizing
+  useEffect(() => {
+    const nextH = chatExpanded
+      ? SPOTLIGHT_CHAT_HEIGHT
+      : pickerOpen
+        ? SPOTLIGHT_PICKER_HEIGHT
+        : picks.length > 0
+          ? SPOTLIGHT_WITH_PICKS_HEIGHT
+          : SPOTLIGHT_COMPACT_HEIGHT;
+    void getDesktopBridge()?.spotlight?.resize?.(SPOTLIGHT_WIDTH, nextH);
+  }, [pickerOpen, picks.length, chatExpanded]);
+
+  // Poll tail lightly while inline chat is expanded & waiting for reply
+  useEffect(() => {
+    if (!chatExpanded || !targetAgentId) return;
+    const timer = setInterval(() => {
+      void refreshTail(targetAgentId);
+    }, 1400);
+    return () => clearInterval(timer);
+  }, [chatExpanded, targetAgentId, refreshTail]);
+
+  const inlineEntries = useMemo(() => {
+    if (!chatExpanded) return [];
+    const filtered = entries.filter((e) => {
+      const role = (e as { role?: string; kind?: string }).role ?? (e as { kind?: string }).kind;
+      if (role !== 'user' && role !== 'assistant' && role !== 'send-message') return false;
+      const seq = Number((e as { seq?: number }).seq ?? 0);
+      if (sessionStartSeq > 0 && seq > 0 && seq < sessionStartSeq) return false;
+      return Boolean(extractEntryText(e));
+    });
+    return filtered.slice(-8);
+  }, [chatExpanded, entries, sessionStartSeq]);
+
+  useEffect(() => {
+    if (!chatExpanded) return;
+    transcriptEndRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+  }, [chatExpanded, inlineEntries.length]);
+
   const dismissSpotlight = () => {
     setPickerOpen(false);
     setStatusMsg(null);
+    setPicks([]);
+    setChatExpanded(false);
     const bridge = getDesktopBridge();
+    void bridge?.screenPick?.stop?.().catch(() => undefined);
     if (bridge?.window?.hideSpotlight) {
       void bridge.window.hideSpotlight();
     } else if (bridge?.hideSpotlight) {
@@ -182,6 +343,32 @@ export const SpotlightShell: React.FC = () => {
     } else if (typeof window !== 'undefined' && window.opener && typeof window.close === 'function') {
       window.close();
     }
+  };
+
+  const toggleScreenPick = () => {
+    const sp = getDesktopBridge()?.screenPick;
+    if (!sp) return;
+    if (pickModeActive) {
+      void sp.stop().catch(() => undefined);
+    } else {
+      void sp.start({ bot: buildBotMeta(selectedAgent) }).catch(() => undefined);
+    }
+  };
+
+  const openInMainWindow = () => {
+    const bridge = getDesktopBridge();
+    if (targetAgentId && bridge?.window?.openPopout) {
+      void bridge.window.openPopout(targetAgentId);
+    } else {
+      bridge?.window?.show?.();
+      bridge?.window?.focus?.();
+    }
+    dismissSpotlight();
+  };
+
+  const removePick = (pickId: string) => {
+    setPicks((prev) => prev.filter((p) => p.pickId !== pickId));
+    void getDesktopBridge()?.screenPick?.unselect?.(pickId).catch(() => undefined);
   };
 
   const handleCardPointerDown = (e: React.PointerEvent<HTMLElement>) => {
@@ -194,7 +381,7 @@ export const SpotlightShell: React.FC = () => {
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
     } catch {
-      // ignore in synthetic environments
+      // ignore
     }
     isDraggingRef.current = true;
     didDragRef.current = false;
@@ -240,23 +427,55 @@ export const SpotlightShell: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = prompt.trim();
-    if (!text || !targetAgentId || sending) return;
+    if ((!text && picks.length === 0) || !targetAgentId || sending) return;
     setSending(true);
     setPickerOpen(false);
+
+    const picksSnapshot = [...picks];
+    void getDesktopBridge()?.screenPick?.stop?.().catch(() => undefined);
     setStatusMsg({
       tone: 'sending',
       text: bi(
-        `正在发送给 ${selectedAgent?.name || 'Bot'}…`,
-        `Sending to ${selectedAgent?.name || 'Bot'}…`,
+        picksSnapshot.length > 0
+          ? `正在上传屏幕选区并发送给 ${selectedAgent?.name || 'Bot'}…`
+          : `正在发送给 ${selectedAgent?.name || 'Bot'}…`,
+        picksSnapshot.length > 0
+          ? `Uploading screen pick & sending to ${selectedAgent?.name || 'Bot'}…`
+          : `Sending to ${selectedAgent?.name || 'Bot'}…`,
         lang,
       ),
     });
 
     try {
+      const attachmentPaths: string[] = [];
+      const attachmentNames: string[] = [];
+      for (const p of picksSnapshot) {
+        if (p.screenshot?.base64) {
+          const uploaded = await api.uploadAttachment({
+            agentId: targetAgentId,
+            filename: p.screenshot.filename || `screen-pick-${Date.now()}.png`,
+            bytesBase64: p.screenshot.base64,
+          });
+          if (uploaded?.path) {
+            attachmentPaths.push(uploaded.path);
+            attachmentNames.push(p.screenshot.filename || 'screen-pick.png');
+          }
+        }
+      }
+
+      const contextNote = formatPicksContextHeader(picksSnapshot);
+      const finalPrompt = [contextNote, text].filter(Boolean).join('\n\n') || bi('请帮我看看这块屏幕内容', 'Please help me with this screen content', lang);
+
+      const currentMaxSeq = entries.reduce((m, en) => Math.max(m, Number((en as { seq?: number }).seq ?? 0)), 0);
+      if (!chatExpanded) {
+        setSessionStartSeq(currentMaxSeq);
+      }
+
       await withTimeout(
         api.sendPrompt({
           agentId: targetAgentId,
-          prompt: text,
+          prompt: finalPrompt,
+          ...(attachmentPaths.length > 0 ? { attachmentPaths, attachmentNames } : {}),
           clientNonce: generateNonce(),
         }),
         SEND_TIMEOUT_MS,
@@ -265,24 +484,10 @@ export const SpotlightShell: React.FC = () => {
 
       recordBotUsage(targetAgentId);
       setPrompt('');
-      setStatusMsg({
-        tone: 'sent',
-        text: bi('已发送 ✓ 正在打开会话…', 'Sent ✓ Opening chat…', lang),
-      });
-
-      const bridge = getDesktopBridge();
-      if (bridge?.window?.openPopout) {
-        void bridge.window.openPopout(targetAgentId);
-      } else if (bridge?.openPopout) {
-        void bridge.openPopout(targetAgentId);
-      }
-
-      if (dismissTimerRef.current !== null) {
-        clearTimeout(dismissTimerRef.current);
-      }
-      dismissTimerRef.current = setTimeout(() => {
-        dismissSpotlight();
-      }, 180);
+      setPicks([]);
+      setStatusMsg(null);
+      setChatExpanded(true);
+      void openChat(targetAgentId);
     } catch (err) {
       const msg =
         err instanceof Error && err.message.trim()
@@ -294,10 +499,12 @@ export const SpotlightShell: React.FC = () => {
     }
   };
 
+  const canSubmit = Boolean((prompt.trim() || picks.length > 0) && targetAgentId && !sending);
+
   return (
     <div
       data-testid="spotlight-shell"
-      className={`h-screen w-screen flex flex-col items-center justify-start p-4 bg-transparent select-none overflow-hidden ${
+      className={`h-screen w-screen flex flex-col items-center justify-start p-3 bg-transparent select-none overflow-hidden ${
         isDragging ? 'cursor-grabbing' : ''
       }`}
       onKeyDown={(e) => {
@@ -309,6 +516,19 @@ export const SpotlightShell: React.FC = () => {
           } else {
             dismissSpotlight();
           }
+          return;
+        }
+        if (
+          e.key === 'Tab' &&
+          !e.nativeEvent.isComposing &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          !e.altKey &&
+          !pickerOpen &&
+          sortedAgents.length > 1
+        ) {
+          e.preventDefault();
+          cycleBot(e.shiftKey ? -1 : 1);
         }
       }}
     >
@@ -319,10 +539,118 @@ export const SpotlightShell: React.FC = () => {
         onPointerMove={handleCardPointerMove}
         onPointerUp={finishCardDrag}
         onPointerCancel={finishCardDrag}
-        className={`w-full max-w-[608px] rounded-[22px] bg-[#FFFFFF] dark:bg-[#1C1C1F] text-[var(--rok-text-primary)] shadow-[0_14px_38px_rgba(0,0,0,0.18),0_2px_6px_rgba(0,0,0,0.06)] border border-black/[0.08] dark:border-white/[0.12] px-4 pt-3.5 pb-2.5 flex flex-col gap-2.5 ${
+        className={`w-full max-w-[616px] rounded-[22px] bg-[#FFFFFF] dark:bg-[#1C1C1F] text-[var(--rok-text-primary)] shadow-[0_14px_38px_rgba(0,0,0,0.22),0_2px_6px_rgba(0,0,0,0.08)] border border-black/[0.08] dark:border-white/[0.12] px-4 pt-3 pb-2.5 flex flex-col gap-2 ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
+        } ${chatExpanded ? 'max-h-[476px]' : ''}`}
       >
+        {/* Inline Expandable Transcript Header & Messages */}
+        {chatExpanded && (
+          <div data-testid="spotlight-transcript" className="flex flex-col gap-2 pb-2 border-b border-[var(--rok-border-subtle)] min-h-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[12.5px] font-semibold truncate">{selectedAgent?.name || 'Bot'}</span>
+                <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)]">
+                  {bi('指点快问', 'Quick Ask', lang)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0" data-no-drag="true">
+                <button
+                  type="button"
+                  data-testid="spotlight-reset-chat-btn"
+                  title={bi('收起并重新提问', 'Reset view', lang)}
+                  onClick={() => {
+                    setChatExpanded(false);
+                    setSessionStartSeq(0);
+                    requestAnimationFrame(() => inputRef.current?.focus());
+                  }}
+                  className="h-6 px-2 rounded-full hover:bg-[var(--rok-bg-surface-2)] text-[11px] text-[var(--rok-text-secondary)] flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>{bi('收起', 'Collapse', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="spotlight-open-main-btn"
+                  onClick={openInMainWindow}
+                  className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] text-[11px] font-medium text-[var(--rok-text-primary)] flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>{bi('在主窗口打开', 'Open in Main', lang)}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-[280px] overflow-y-auto space-y-2 pr-1 select-text cursor-auto" data-no-drag="true">
+              {inlineEntries.length === 0 ? (
+                <div className="flex items-center gap-2 text-[12px] text-[var(--rok-text-muted)] py-3 px-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{bi('正在等待回复…', 'Waiting for reply…', lang)}</span>
+                </div>
+              ) : (
+                <>
+                  {inlineEntries.map((entry, idx) => {
+                    const role = (entry as { role?: string }).role === 'user' ? 'user' : 'assistant';
+                    const content = extractEntryText(entry);
+                    return (
+                      <div
+                        key={(entry as { id?: string }).id ?? idx}
+                        className={`flex ${role === 'user' ? 'justify-end' : 'justify-start'}`}
+                      >
+                        <div
+                          className={`max-w-[88%] rounded-[14px] px-3 py-1.5 text-[12.5px] leading-relaxed ${
+                            role === 'user'
+                              ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)] whitespace-pre-wrap'
+                              : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
+                          }`}
+                        >
+                          {role === 'user' ? content : <MarkdownContent content={content} />}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+              <div ref={transcriptEndRef} />
+            </div>
+          </div>
+        )}
+
+        {/* Selected Screen Picks Thumbnail Strip */}
+        {picks.length > 0 && (
+          <div data-testid="spotlight-picks-strip" data-no-drag="true" className="flex items-center gap-2 overflow-x-auto pb-1">
+            {picks.map((p) => (
+              <div
+                key={p.pickId}
+                data-testid={`spotlight-pick-chip-${p.pickId}`}
+                className="relative group shrink-0 flex items-center gap-2 pr-2 pl-1 py-1 rounded-[12px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] max-w-[220px]"
+              >
+                <img
+                  src={`data:image/png;base64,${p.screenshot.base64}`}
+                  alt=""
+                  className="w-10 h-10 rounded-[8px] object-cover border border-black/10 shrink-0 bg-black/10"
+                />
+                <div className="min-w-0 flex flex-col">
+                  <span className="text-[11px] font-semibold text-[var(--rok-text-primary)] truncate">
+                    {p.target?.appName || bi('屏幕选区', 'Screen pick', lang)}
+                  </span>
+                  <span className="text-[10px] text-[var(--rok-text-muted)] truncate">
+                    {p.target?.label || `${Math.round(p.rect.width)}×${Math.round(p.rect.height)}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid={`spotlight-pick-remove-${p.pickId}`}
+                  aria-label={bi('移除选区', 'Remove pick', lang)}
+                  onClick={() => removePick(p.pickId)}
+                  className="w-5 h-5 rounded-full bg-black/60 hover:bg-black text-white flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Main Composer Row */}
         <div className="flex items-center gap-3">
           <div className="shrink-0 flex items-center justify-center pointer-events-none">
@@ -351,18 +679,18 @@ export const SpotlightShell: React.FC = () => {
                 setStatusMsg(null);
               }
             }}
-            placeholder={bi(
-              `快速向 ${selectedAgent?.name || 'Bot'} 提问或下达指令…`,
-              `Ask ${selectedAgent?.name || 'Bot'} anything…`,
-              lang,
-            )}
+            placeholder={
+              picks.length > 0
+                ? bi(`针对已选屏幕向 ${selectedAgent?.name || 'Bot'} 提问…`, `Ask ${selectedAgent?.name || 'Bot'} about this…`, lang)
+                : bi(`悬停/框选屏幕，或直接问 ${selectedAgent?.name || 'Bot'}…`, `Point on screen or ask ${selectedAgent?.name || 'Bot'}…`, lang)
+            }
             className="flex-1 min-w-0 h-10 bg-transparent text-[15px] text-[var(--rok-text-primary)] placeholder:text-[var(--rok-text-muted)] outline-none cursor-text select-text"
           />
 
           <button
             type="submit"
             data-testid="spotlight-send-btn"
-            disabled={!prompt.trim() || !targetAgentId || sending}
+            disabled={!canSubmit}
             aria-label={bi('发送', 'Send', lang)}
             className="w-9 h-9 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0 transition-transform active:scale-95"
           >
@@ -391,20 +719,47 @@ export const SpotlightShell: React.FC = () => {
 
         {/* Bottom Toolbar */}
         <div className="pt-2 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            data-testid="spotlight-agent-select"
-            data-no-drag="true"
-            onClick={() => setPickerOpen((v) => !v)}
-            className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] text-[12px] font-medium text-[var(--rok-text-primary)] flex items-center gap-1.5 cursor-pointer max-w-[200px]"
-          >
-            <span className="truncate">{selectedAgent?.name || bi('选择 Bot', 'Select Bot', lang)}</span>
-            <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-[var(--rok-text-muted)] transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
-          </button>
+          <div className="flex items-center gap-1.5 min-w-0" data-no-drag="true">
+            <button
+              type="button"
+              data-testid="spotlight-agent-select"
+              onClick={() => setPickerOpen((v) => !v)}
+              className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] text-[12px] font-medium text-[var(--rok-text-primary)] flex items-center gap-1.5 cursor-pointer max-w-[180px]"
+            >
+              <span className="truncate">{selectedAgent?.name || bi('选择 Bot', 'Select Bot', lang)}</span>
+              <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-[var(--rok-text-muted)] transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
+            </button>
 
-          <div className="flex items-center gap-2.5 text-[11px] text-[var(--rok-text-muted)]">
+            {getDesktopBridge()?.screenPick && (
+              <button
+                type="button"
+                data-testid="spotlight-pick-toggle-btn"
+                onClick={toggleScreenPick}
+                title={bi('指点/框选屏幕区域', 'Pick screen element or region', lang)}
+                className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                  pickModeActive
+                    ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                    : 'bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] text-[var(--rok-text-secondary)]'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                <span>{pickModeActive ? bi('选屏中', 'Picking', lang) : bi('指点屏幕', 'Point', lang)}</span>
+              </button>
+            )}
+
+            {switchedFlash && (
+              <span
+                data-testid="spotlight-bot-switch-flash"
+                className="text-[11px] font-medium text-[var(--rok-accent)] px-1.5 truncate"
+              >
+                → {switchedFlash}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] text-[var(--rok-text-muted)] shrink-0">
             <span className="hidden sm:inline pointer-events-none">
-              {bi('↵ 发送 · Esc 关闭', '↵ Send · Esc Close', lang)}
+              {bi('Tab 切 Bot · ↵ 发送 · Esc 关闭', 'Tab Bot · ↵ Send · Esc Close', lang)}
             </span>
             <button
               type="button"
@@ -425,7 +780,7 @@ export const SpotlightShell: React.FC = () => {
         <div
           data-testid="spotlight-agent-picker"
           role="listbox"
-          className="mt-2 w-full max-w-[608px] rounded-[18px] bg-[#FFFFFF] dark:bg-[#1C1C1F] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_12px_32px_rgba(0,0,0,0.16)] p-2 max-h-[208px] overflow-y-auto grid grid-cols-2 gap-1"
+          className="mt-2 w-full max-w-[616px] rounded-[18px] bg-[#FFFFFF] dark:bg-[#1C1C1F] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_12px_32px_rgba(0,0,0,0.16)] p-2 max-h-[208px] overflow-y-auto grid grid-cols-2 gap-1"
         >
           {sortedAgents.map((a) => {
             const selected = a.id === targetAgentId;
