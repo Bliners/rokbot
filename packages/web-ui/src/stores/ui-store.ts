@@ -55,6 +55,7 @@ export type ConnectorsTab = 'catalog' | 'cua' | 'accounts' | 'permissions' | 'ga
 
 export type SettingsAnchor =
   | 'account'
+  | 'desktop-quick-access'
   | 'models'
   | 'usage'
   | 'appearance'

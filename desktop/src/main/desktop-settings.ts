@@ -81,6 +81,27 @@ export function readRuntimePreferencesSync(filePath: string): DesktopRuntimePref
 
 export type DesktopThemeSource = 'system' | 'light' | 'dark';
 
+export type SpotlightOpenTrigger = 'shortcut' | 'floating-button';
+
+export type SpotlightHoldPickKey = 'Alt' | 'Control' | 'Meta' | 'Shift' | 'off';
+
+export function parseSpotlightHoldPickKey(raw: unknown): SpotlightHoldPickKey {
+  if (raw === 'Alt' || raw === 'Control' || raw === 'Meta' || raw === 'Shift' || raw === 'off') {
+    return raw;
+  }
+  return 'Alt';
+}
+
+export function resolveSpotlightAutoPick(
+  trigger: SpotlightOpenTrigger | undefined,
+  prefs: { autoPickOnShortcut: boolean; autoPickOnFloatingButton: boolean },
+  explicitStartPick?: boolean,
+): boolean {
+  if (typeof explicitStartPick === 'boolean') return explicitStartPick;
+  if (trigger === 'floating-button') return prefs.autoPickOnFloatingButton;
+  return prefs.autoPickOnShortcut;
+}
+
 function parseThemeSource(raw: unknown): DesktopThemeSource | undefined {
   return raw === 'system' || raw === 'light' || raw === 'dark' ? raw : undefined;
 }
@@ -102,6 +123,9 @@ export class DesktopRuntimeSettingsStore {
   private desktopMount: DesktopMountSavedPrefs = { enabled: false };
   private spotlightShortcut: string | undefined;
   private spotlightCursorFollow = false;
+  private spotlightAutoPickOnShortcut = true;
+  private spotlightAutoPickOnFloatingButton = false;
+  private spotlightHoldPickKey: SpotlightHoldPickKey = 'Alt';
   private initialHardwareAccel: boolean;
 
   constructor(filePath: string) {
@@ -117,6 +141,9 @@ export class DesktopRuntimeSettingsStore {
         desktopMount?: unknown;
         spotlightShortcut?: unknown;
         spotlightCursorFollow?: unknown;
+        spotlightAutoPickOnShortcut?: unknown;
+        spotlightAutoPickOnFloatingButton?: unknown;
+        spotlightHoldPickKey?: unknown;
       };
       this.openAtLogin = typeof parsed.openAtLogin === 'boolean' ? parsed.openAtLogin : false;
       this.tailcatEnabled = typeof parsed.tailcatEnabled === 'boolean' ? parsed.tailcatEnabled : true;
@@ -136,6 +163,12 @@ export class DesktopRuntimeSettingsStore {
           ? parsed.spotlightShortcut.trim()
           : undefined;
       this.spotlightCursorFollow = parsed.spotlightCursorFollow === true;
+      this.spotlightAutoPickOnShortcut =
+        typeof parsed.spotlightAutoPickOnShortcut === 'boolean'
+          ? parsed.spotlightAutoPickOnShortcut
+          : true;
+      this.spotlightAutoPickOnFloatingButton = parsed.spotlightAutoPickOnFloatingButton === true;
+      this.spotlightHoldPickKey = parseSpotlightHoldPickKey(parsed.spotlightHoldPickKey);
     } catch {
       this.openAtLogin = false;
       this.tailcatEnabled = true;
@@ -144,6 +177,9 @@ export class DesktopRuntimeSettingsStore {
       this.desktopMount = { enabled: false };
       this.spotlightShortcut = undefined;
       this.spotlightCursorFollow = false;
+      this.spotlightAutoPickOnShortcut = true;
+      this.spotlightAutoPickOnFloatingButton = false;
+      this.spotlightHoldPickKey = 'Alt';
     }
     this.initialHardwareAccel = this.prefs.hardwareAccelerationEnabled;
   }
@@ -232,10 +268,31 @@ export class DesktopRuntimeSettingsStore {
     return this.spotlightCursorFollow;
   }
 
+  getSpotlightAutoPickOnShortcut(): boolean {
+    return this.spotlightAutoPickOnShortcut;
+  }
+
+  getSpotlightAutoPickOnFloatingButton(): boolean {
+    return this.spotlightAutoPickOnFloatingButton;
+  }
+
+  getSpotlightHoldPickKey(): SpotlightHoldPickKey {
+    return this.spotlightHoldPickKey;
+  }
+
   async setSpotlightPrefs(patch: {
     shortcut?: string;
     cursorFollow?: boolean;
-  }): Promise<{ shortcut?: string; cursorFollow: boolean }> {
+    autoPickOnShortcut?: boolean;
+    autoPickOnFloatingButton?: boolean;
+    holdPickKey?: SpotlightHoldPickKey;
+  }): Promise<{
+    shortcut?: string;
+    cursorFollow: boolean;
+    autoPickOnShortcut: boolean;
+    autoPickOnFloatingButton: boolean;
+    holdPickKey: SpotlightHoldPickKey;
+  }> {
     if (patch.shortcut !== undefined) {
       const clean = patch.shortcut.trim();
       this.spotlightShortcut = clean || undefined;
@@ -243,8 +300,23 @@ export class DesktopRuntimeSettingsStore {
     if (typeof patch.cursorFollow === 'boolean') {
       this.spotlightCursorFollow = patch.cursorFollow;
     }
+    if (typeof patch.autoPickOnShortcut === 'boolean') {
+      this.spotlightAutoPickOnShortcut = patch.autoPickOnShortcut;
+    }
+    if (typeof patch.autoPickOnFloatingButton === 'boolean') {
+      this.spotlightAutoPickOnFloatingButton = patch.autoPickOnFloatingButton;
+    }
+    if (patch.holdPickKey !== undefined) {
+      this.spotlightHoldPickKey = parseSpotlightHoldPickKey(patch.holdPickKey);
+    }
     await this.persist();
-    return { shortcut: this.spotlightShortcut, cursorFollow: this.spotlightCursorFollow };
+    return {
+      shortcut: this.spotlightShortcut,
+      cursorFollow: this.spotlightCursorFollow,
+      autoPickOnShortcut: this.spotlightAutoPickOnShortcut,
+      autoPickOnFloatingButton: this.spotlightAutoPickOnFloatingButton,
+      holdPickKey: this.spotlightHoldPickKey,
+    };
   }
 
   private async persist(): Promise<void> {
@@ -263,6 +335,9 @@ export class DesktopRuntimeSettingsStore {
           desktopMount: this.desktopMount,
           ...(this.spotlightShortcut ? { spotlightShortcut: this.spotlightShortcut } : {}),
           spotlightCursorFollow: this.spotlightCursorFollow,
+          spotlightAutoPickOnShortcut: this.spotlightAutoPickOnShortcut,
+          spotlightAutoPickOnFloatingButton: this.spotlightAutoPickOnFloatingButton,
+          spotlightHoldPickKey: this.spotlightHoldPickKey,
         },
         null,
         2,

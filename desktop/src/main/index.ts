@@ -46,6 +46,7 @@ import { AttachmentStagingManager } from './attachment-staging.js';
 import { LiveScreenVisionController } from './live-vision.js';
 import {
   defaultSpotlightShortcut,
+  parseMediaSourceWindowId,
   resolveDefaultMacCuaHelperPath,
   ScreenPickController,
 } from './screen-pick.js';
@@ -71,8 +72,12 @@ import {
 } from './desktop-mount-geometry.js';
 import {
   DesktopRuntimeSettingsStore,
+  parseSpotlightHoldPickKey,
   readWindowsAutoStartRegistry,
+  resolveSpotlightAutoPick,
   syncWindowsAutoStartRegistry,
+  type SpotlightHoldPickKey,
+  type SpotlightOpenTrigger,
 } from './desktop-settings.js';
 import { DesktopAgyRemoteService } from './agy-remote.js';
 import { createClientDeviceId, HostBridge } from './host-bridge.js';
@@ -2172,9 +2177,33 @@ async function main(): Promise<void> {
     }
   };
 
+  // Exclude only internal overlay / HUD windows so RokBot's own main, popout,
+  // and workbench windows can be pointed at and captured just like any other app.
+  const collectScreenPickExcludedWindowIds = (): number[] => {
+    const candidates: Array<BrowserWindow | null | undefined> = [
+      ...screenPickOverlays.values(),
+      spotlightWindow,
+      desktopMountWindow,
+      floatingApprovalWindow,
+      cuaIndicatorWindow,
+      callBarWindow,
+    ];
+    const ids: number[] = [];
+    for (const win of candidates) {
+      if (!win || win.isDestroyed()) continue;
+      try {
+        const wid = parseMediaSourceWindowId(win.getMediaSourceId?.());
+        if (wid !== null) ids.push(wid);
+      } catch {
+        // ignore window lookup failures
+      }
+    }
+    return ids;
+  };
+
   const screenPickController = new ScreenPickController({
     platform: desktopPlatform(),
-    excludePid: process.pid,
+    getExcludeWindowIds: collectScreenPickExcludedWindowIds,
     helperPath: resolveDefaultMacCuaHelperPath(path.resolve(__dirname, '../..')),
     getDisplays: () =>
       screen.getAllDisplays().map((d) => ({
@@ -2216,6 +2245,9 @@ async function main(): Promise<void> {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.SCREEN_PICK_VOICE_PICKED, item);
       }
+      if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+        spotlightWindow.webContents.send(IPC.SCREEN_PICK_VOICE_PICKED, item);
+      }
       for (const popout of popoutWindows.values()) {
         if (!popout.isDestroyed()) {
           popout.webContents.send(IPC.SCREEN_PICK_VOICE_PICKED, item);
@@ -2237,7 +2269,17 @@ async function main(): Promise<void> {
       }
     },
     captureDisplayFallback: async (display, localRect) => {
+      const hiddenOverlays: BrowserWindow[] = [];
       try {
+        for (const ov of screenPickOverlays.values()) {
+          if (!ov.isDestroyed() && ov.isVisible()) {
+            ov.hide();
+            hiddenOverlays.push(ov);
+          }
+        }
+        if (hiddenOverlays.length > 0) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
         const sources = await desktopCapturer.getSources({
           types: ['screen'],
           thumbnailSize: {
@@ -2267,6 +2309,15 @@ async function main(): Promise<void> {
         };
       } catch {
         return null;
+      } finally {
+        if (hiddenOverlays.length > 0 && screenPickController.isActive()) {
+          for (const ov of hiddenOverlays) {
+            if (!ov.isDestroyed()) {
+              if (typeof ov.showInactive === 'function') ov.showInactive();
+              else ov.show();
+            }
+          }
+        }
       }
     },
   });
@@ -2298,14 +2349,26 @@ async function main(): Promise<void> {
     win.focus();
   };
 
-  const openSpotlight = async (opts?: { agentId?: string; startPick?: boolean }): Promise<boolean> => {
+  const openSpotlight = async (opts?: {
+    agentId?: string;
+    startPick?: boolean;
+    trigger?: SpotlightOpenTrigger;
+  }): Promise<boolean> => {
     spotlightDragSession = null;
     suspendDesktopMountForSpotlight();
     const win = await ensureSpotlightWindow();
     if (opts?.agentId?.trim()) {
       win.webContents.send(IPC.SPOTLIGHT_FOCUS_AGENT, opts.agentId.trim());
     }
-    if (opts?.startPick !== false) {
+    const shouldStartPick = resolveSpotlightAutoPick(
+      opts?.trigger,
+      {
+        autoPickOnShortcut: runtimeSettingsStore.getSpotlightAutoPickOnShortcut(),
+        autoPickOnFloatingButton: runtimeSettingsStore.getSpotlightAutoPickOnFloatingButton(),
+      },
+      opts?.startPick,
+    );
+    if (shouldStartPick) {
       if (win.isVisible()) win.hide();
       spotlightHiddenForScreenPick = true;
       spotlightShouldRestoreOnPickCancel = false;
@@ -2321,12 +2384,16 @@ async function main(): Promise<void> {
 
   const toggleSpotlight = async (): Promise<boolean> => {
     spotlightDragSession = null;
+    if (screenPickController.getState().active) {
+      finishScreenPickWithOptionalRestore();
+      return false;
+    }
     if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
       screenPickController.stop();
       spotlightWindow.hide();
       return false;
     }
-    return openSpotlight({ startPick: true });
+    return openSpotlight({ trigger: 'shortcut' });
   };
 
   const ensureFloatingApprovalWindow = async (): Promise<BrowserWindow> => {
@@ -3753,6 +3820,10 @@ async function main(): Promise<void> {
       mainWindow.webContents.send(IPC.CALL_BAR_TEXT_EVENT, text);
       delivered = true;
     }
+    if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+      spotlightWindow.webContents.send(IPC.CALL_BAR_TEXT_EVENT, text);
+      delivered = true;
+    }
     for (const popout of popoutWindows.values()) {
       if (!popout.isDestroyed()) {
         popout.webContents.send(IPC.CALL_BAR_TEXT_EVENT, text);
@@ -3770,6 +3841,9 @@ async function main(): Promise<void> {
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC.CALL_BAR_ACTION_EVENT, action);
+    }
+    if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+      spotlightWindow.webContents.send(IPC.CALL_BAR_ACTION_EVENT, action);
     }
     for (const popout of popoutWindows.values()) {
       if (!popout.isDestroyed()) {
@@ -3863,11 +3937,20 @@ async function main(): Promise<void> {
   });
   secureIpc.handle(
     IPC.SPOTLIGHT_OPEN_WITH_BOT,
-    (_event, payload?: { agentId?: string; startPick?: boolean }) =>
-      openSpotlight({
+    (
+      _event,
+      payload?: { agentId?: string; startPick?: boolean; trigger?: SpotlightOpenTrigger },
+    ) => {
+      const trigger: SpotlightOpenTrigger | undefined =
+        payload?.trigger === 'floating-button' || payload?.trigger === 'shortcut'
+          ? payload.trigger
+          : undefined;
+      return openSpotlight({
         agentId: typeof payload?.agentId === 'string' ? payload.agentId : undefined,
-        startPick: payload?.startPick,
-      }),
+        ...(typeof payload?.startPick === 'boolean' ? { startPick: payload.startPick } : {}),
+        ...(trigger ? { trigger } : {}),
+      });
+    },
   );
 
   // Screen Pick Overlay (Point & Chat)
@@ -3991,12 +4074,24 @@ async function main(): Promise<void> {
     return {
       shortcut: currentSpotlightShortcut,
       cursorFollow: runtimeSettingsStore.getSpotlightCursorFollow(),
+      autoPickOnShortcut: runtimeSettingsStore.getSpotlightAutoPickOnShortcut(),
+      autoPickOnFloatingButton: runtimeSettingsStore.getSpotlightAutoPickOnFloatingButton(),
+      holdPickKey: runtimeSettingsStore.getSpotlightHoldPickKey(),
       waylandPortalStatus: wayland.status,
     };
   });
   secureIpc.handle(
     IPC.SPOTLIGHT_SET_PREFS,
-    async (_event, patch?: { shortcut?: string; cursorFollow?: boolean }) => {
+    async (
+      _event,
+      patch?: {
+        shortcut?: string;
+        cursorFollow?: boolean;
+        autoPickOnShortcut?: boolean;
+        autoPickOnFloatingButton?: boolean;
+        holdPickKey?: SpotlightHoldPickKey;
+      },
+    ) => {
       let registered = true;
       let error: string | undefined;
       if (typeof patch?.shortcut === 'string' && patch.shortcut.trim()) {
@@ -4010,6 +4105,15 @@ async function main(): Promise<void> {
             ? { shortcut: currentSpotlightShortcut }
             : {}),
           ...(typeof patch?.cursorFollow === 'boolean' ? { cursorFollow: patch.cursorFollow } : {}),
+          ...(typeof patch?.autoPickOnShortcut === 'boolean'
+            ? { autoPickOnShortcut: patch.autoPickOnShortcut }
+            : {}),
+          ...(typeof patch?.autoPickOnFloatingButton === 'boolean'
+            ? { autoPickOnFloatingButton: patch.autoPickOnFloatingButton }
+            : {}),
+          ...(patch?.holdPickKey !== undefined
+            ? { holdPickKey: parseSpotlightHoldPickKey(patch.holdPickKey) }
+            : {}),
         });
       }
       const wayland = await probeWaylandGlobalShortcutsPortal(currentSpotlightShortcut);
@@ -4017,6 +4121,9 @@ async function main(): Promise<void> {
       return {
         shortcut: currentSpotlightShortcut,
         cursorFollow: runtimeSettingsStore.getSpotlightCursorFollow(),
+        autoPickOnShortcut: runtimeSettingsStore.getSpotlightAutoPickOnShortcut(),
+        autoPickOnFloatingButton: runtimeSettingsStore.getSpotlightAutoPickOnFloatingButton(),
+        holdPickKey: runtimeSettingsStore.getSpotlightHoldPickKey(),
         waylandPortalStatus: wayland.status,
         registered,
         ...(error ? { error } : {}),

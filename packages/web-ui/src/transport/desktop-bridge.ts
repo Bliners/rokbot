@@ -410,9 +410,16 @@ export interface DesktopCallBarState {
   elapsedSec?: number;
 }
 
+export type SpotlightOpenTrigger = 'shortcut' | 'floating-button';
+
+export type SpotlightHoldPickKey = 'Alt' | 'Control' | 'Meta' | 'Shift' | 'off';
+
 export interface DesktopSpotlightPrefs {
   shortcut: string;
   cursorFollow: boolean;
+  autoPickOnShortcut: boolean;
+  autoPickOnFloatingButton: boolean;
+  holdPickKey?: SpotlightHoldPickKey;
   waylandPortalStatus?: 'not_wayland' | 'available' | 'unavailable';
   registered?: boolean;
   error?: string;
@@ -849,13 +856,19 @@ export interface RokBotDesktopBridge {
 
   spotlight?: {
     getPrefs(): Promise<DesktopSpotlightPrefs>;
-    setPrefs(patch: { shortcut?: string; cursorFollow?: boolean }): Promise<DesktopSpotlightPrefs>;
+    setPrefs(patch: {
+      shortcut?: string;
+      cursorFollow?: boolean;
+      autoPickOnShortcut?: boolean;
+      autoPickOnFloatingButton?: boolean;
+      holdPickKey?: SpotlightHoldPickKey;
+    }): Promise<DesktopSpotlightPrefs>;
     resize?(width: number, height: number): Promise<void>;
     setIgnoreMouse?(ignore: boolean): Promise<void>;
     dragStart?(): Promise<{ x: number; y: number } | void>;
     dragMove?(): void | Promise<{ x: number; y: number } | void>;
     dragEnd?(): Promise<void>;
-    openWithBot?(agentId?: string, opts?: { startPick?: boolean }): Promise<boolean>;
+    openWithBot?(agentId?: string, opts?: { startPick?: boolean; trigger?: SpotlightOpenTrigger }): Promise<boolean>;
     onFocusAgent?(cb: (agentId: string) => void): Unsub;
   };
 

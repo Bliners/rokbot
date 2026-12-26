@@ -58,6 +58,14 @@ export function mapDeepLinkAnchor(anchor: string): SettingsAnchor {
   if (a.includes('migrate')) return 'migrate';
   if (a.includes('update')) return 'updates';
   if (a === 'about') return 'about';
+  if (
+    a.includes('quick-access') ||
+    a.includes('quick-ask') ||
+    a.includes('spotlight') ||
+    a.includes('floating')
+  ) {
+    return 'desktop-quick-access';
+  }
   if (a.includes('computer') || a.includes('desktop') || a.includes('execution')) return 'computers';
   if (a.includes('plugin') || a.includes('connector')) return 'connectors';
   if (a.includes('review')) return 'autoreview';

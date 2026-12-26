@@ -8,6 +8,7 @@ import {
   type DesktopCallBarState,
   type DesktopMountResizeResult,
   type DesktopMountState,
+  type SpotlightHoldPickKey,
 } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 
@@ -16,6 +17,41 @@ const COMPACT_ORB_WINDOW_SIZE = 84;
 const CALL_PILL_WINDOW_SIZE = { width: 244, height: 92 };
 const MENU_WINDOW_SIZE = { width: 244, height: 488 };
 const BOT_USAGE_STORAGE_KEY = 'rokbot.desktopMount.usage.v1';
+
+function parseHoldPickKeyClient(raw: unknown): SpotlightHoldPickKey {
+  if (raw === 'Alt' || raw === 'Control' || raw === 'Meta' || raw === 'Shift' || raw === 'off') {
+    return raw;
+  }
+  return 'Alt';
+}
+
+function isHoldPickModifierPressed(
+  e: { altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+  key: SpotlightHoldPickKey,
+): boolean {
+  if (key === 'Alt') return Boolean(e.altKey);
+  if (key === 'Control') return Boolean(e.ctrlKey);
+  if (key === 'Meta') return Boolean(e.metaKey);
+  if (key === 'Shift') return Boolean(e.shiftKey);
+  return false;
+}
+
+function formatHoldPickKeyLabel(key: SpotlightHoldPickKey): string {
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  switch (key) {
+    case 'Alt':
+      return isMac ? '⌥' : 'Alt';
+    case 'Control':
+      return isMac ? '⌃' : 'Ctrl';
+    case 'Meta':
+      return isMac ? '⌘' : 'Win';
+    case 'Shift':
+      return isMac ? '⇧' : 'Shift';
+    case 'off':
+    default:
+      return '';
+  }
+}
 
 function readUsageCounts(): Record<string, number> {
   try {
@@ -60,6 +96,7 @@ export const DesktopMountShell: React.FC = () => {
 
   const [mountState, setMountState] = useState<DesktopMountState>({ visible: true });
   const [callState, setCallState] = useState<DesktopCallBarState>({ visible: false });
+  const [holdPickKey, setHoldPickKey] = useState<SpotlightHoldPickKey>('Alt');
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [usageVersion, setUsageVersion] = useState(0);
@@ -87,6 +124,16 @@ export const DesktopMountShell: React.FC = () => {
     if (!bridge) return;
     void bridge.desktopMount?.getState().then(setMountState).catch(() => undefined);
     void bridge.callBar?.getState().then(setCallState).catch(() => undefined);
+    const refreshSpotlightPrefs = () => {
+      void bridge.spotlight
+        ?.getPrefs?.()
+        .then((prefs) => {
+          if (prefs) setHoldPickKey(parseHoldPickKeyClient(prefs.holdPickKey));
+        })
+        .catch(() => undefined);
+    };
+    refreshSpotlightPrefs();
+    window.addEventListener('focus', refreshSpotlightPrefs);
     const unsubMount = bridge.desktopMount?.onStateChanged(setMountState);
     const unsubCall = bridge.callBar?.onStateChanged(setCallState);
     const unsubDismiss = bridge.desktopMount?.onDismissMenu?.(() => {
@@ -94,6 +141,7 @@ export const DesktopMountShell: React.FC = () => {
       setSearchQuery('');
     });
     return () => {
+      window.removeEventListener('focus', refreshSpotlightPrefs);
       unsubMount?.();
       unsubCall?.();
       unsubDismiss?.();
@@ -201,14 +249,17 @@ export const DesktopMountShell: React.FC = () => {
     agents.find((a) => !a.isGroup) ??
     null;
 
-  const openQuickAsk = () => {
+  const openQuickAsk = (opts?: { forcePick?: boolean }) => {
     const bridge = getDesktopBridge();
     if (activeAgent) {
       recordBotUsage(activeAgent.id);
       setUsageVersion((v) => v + 1);
     }
     if (bridge?.spotlight?.openWithBot) {
-      void bridge.spotlight.openWithBot(activeAgent?.id, { startPick: true });
+      void bridge.spotlight.openWithBot(
+        activeAgent?.id,
+        opts?.forcePick ? { trigger: 'floating-button', startPick: true } : { trigger: 'floating-button' },
+      );
     } else if (bridge?.window?.toggleSpotlight) {
       void bridge.window.toggleSpotlight();
     } else {
@@ -296,7 +347,7 @@ export const DesktopMountShell: React.FC = () => {
     void getDesktopBridge()?.desktopMount?.dragEnd?.(wasDrag);
   };
 
-  const handleOrbClick = () => {
+  const handleOrbClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (didDragRef.current) {
       didDragRef.current = false;
       return;
@@ -309,7 +360,7 @@ export const DesktopMountShell: React.FC = () => {
       void getDesktopBridge()?.callBar?.sendAction('focus-chat');
       return;
     }
-    openQuickAsk();
+    openQuickAsk({ forcePick: isHoldPickModifierPressed(e, holdPickKey) });
   };
 
   const avatarState = isCallActive
@@ -363,11 +414,19 @@ export const DesktopMountShell: React.FC = () => {
                 void getDesktopBridge()?.desktopMount?.setIgnoreMouse(true);
               }
             }}
-            title={bi(
-              `${activeAgent?.name ?? 'RokBot'} · 左键指点快问，右键切换 Bot`,
-              `${activeAgent?.name ?? 'RokBot'} · Click for Quick Ask, right-click to switch`,
-              lang,
-            )}
+            title={
+              holdPickKey !== 'off'
+                ? bi(
+                    `${activeAgent?.name ?? 'RokBot'} · 左键快问（按住 ${formatHoldPickKeyLabel(holdPickKey)} 点击指点屏幕），右键切换 Bot`,
+                    `${activeAgent?.name ?? 'RokBot'} · Click for Quick Ask (${formatHoldPickKeyLabel(holdPickKey)}+click to point), right-click to switch`,
+                    lang,
+                  )
+                : bi(
+                    `${activeAgent?.name ?? 'RokBot'} · 左键指点快问，右键切换 Bot`,
+                    `${activeAgent?.name ?? 'RokBot'} · Click for Quick Ask, right-click to switch`,
+                    lang,
+                  )
+            }
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
@@ -518,7 +577,7 @@ export const DesktopMountShell: React.FC = () => {
               <button
                 type="button"
                 data-testid="desktop-mount-quick-ask-btn"
-                onClick={openQuickAsk}
+                onClick={(e) => openQuickAsk({ forcePick: isHoldPickModifierPressed(e, holdPickKey) })}
                 className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-left cursor-pointer"
               >
                 <MessageSquare className="w-3.5 h-3.5 shrink-0" />

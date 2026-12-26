@@ -185,6 +185,7 @@ func handleScreenshot(_ flags: [String: String]) -> Never {
     let requestedDisplayID = flags["display-id"].flatMap { UInt32($0) }
     let requestedWindowID = flags["window-id"].flatMap { UInt32($0) }
     let excludePid = flags["exclude-pid"].flatMap { pid_t($0) }
+    let excludeWindowIds = parseWindowIdSet(flags["exclude-window-ids"])
 
     let displays = currentDisplays()
     let chosenMeta = displays.first {
@@ -218,9 +219,12 @@ func handleScreenshot(_ flags: [String: String]) -> Never {
                     captured = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                     engineUsed = "screen-capture-kit"
                 } else if let targetDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first {
-                    let excludedWindows: [SCWindow] = excludePid.map { pid in
-                        content.windows.filter { $0.owningApplication?.processID == pid }
-                    } ?? []
+                    let excludedWindows: [SCWindow] = content.windows.filter { win in
+                        if let pid = excludePid, pid > 0, win.owningApplication?.processID == pid {
+                            return true
+                        }
+                        return excludeWindowIds.contains(win.windowID)
+                    }
                     let filter = SCContentFilter(display: targetDisplay, excludingWindows: excludedWindows)
                     let config = SCStreamConfiguration()
                     config.width = max(1, Int(round(Double(targetDisplay.width) * scaleFactor)))
@@ -477,15 +481,35 @@ func rectDict(_ rect: CGRect) -> [String: Int] {
     ]
 }
 
-func onScreenNormalWindows(excludePid: pid_t?) -> [CGWindowInfoEntry] {
+func parseWindowIdSet(_ raw: String?) -> Set<UInt32> {
+    guard let raw = raw, !raw.isEmpty else { return [] }
+    var out = Set<UInt32>()
+    for part in raw.split(separator: ",") {
+        if let v = UInt32(part.trimmingCharacters(in: .whitespaces)), v > 0 {
+            out.insert(v)
+        }
+    }
+    return out
+}
+
+func onScreenNormalWindows(
+    excludePid: pid_t?,
+    excludeWindowIds: Set<UInt32> = []
+) -> (windows: [CGWindowInfoEntry], excludedOwnerPids: Set<pid_t>) {
     guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-        return []
+        return ([], [])
     }
     var out: [CGWindowInfoEntry] = []
+    var excludedOwnerPids = Set<pid_t>()
     for entry in rawList {
-        guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
         guard let pidNum = entry[kCGWindowOwnerPID as String] as? Int else { continue }
         let pid = pid_t(pidNum)
+        let winId = (entry[kCGWindowNumber as String] as? Int) ?? 0
+        if winId > 0 && excludeWindowIds.contains(UInt32(winId)) {
+            excludedOwnerPids.insert(pid)
+            continue
+        }
+        guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0 || layer == 3 else { continue }
         if let ex = excludePid, ex > 0, pid == ex { continue }
         if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.05 { continue }
         guard let boundsDict = entry[kCGWindowBounds as String] as? [String: Any],
@@ -498,7 +522,6 @@ func onScreenNormalWindows(excludePid: pid_t?) -> [CGWindowInfoEntry] {
         if ownerName == "Window Server" || ownerName == "Dock" || ownerName == "SystemUIServer" {
             continue
         }
-        let winId = (entry[kCGWindowNumber as String] as? Int) ?? 0
         let title = (entry[kCGWindowName as String] as? String) ?? ""
         let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
         out.append(CGWindowInfoEntry(
@@ -510,7 +533,7 @@ func onScreenNormalWindows(excludePid: pid_t?) -> [CGWindowInfoEntry] {
             frame: rect
         ))
     }
-    return out
+    return (out, excludedOwnerPids)
 }
 
 func windowTargetDict(_ win: CGWindowInfoEntry) -> [String: Any] {
@@ -544,14 +567,18 @@ func handleInspectPoint(_ flags: [String: String]) -> Never {
         emitError("inspect-point requires --x and --y")
     }
     let excludePid = flags["exclude-pid"].flatMap { pid_t($0) }
+    let excludeWindowIds = parseWindowIdSet(flags["exclude-window-ids"])
     let pt = CGPoint(x: x, y: y)
-    let windows = onScreenNormalWindows(excludePid: excludePid)
-    guard let hitWin = windows.first(where: { $0.frame.contains(pt) }) else {
+    let snapshot = onScreenNormalWindows(excludePid: excludePid, excludeWindowIds: excludeWindowIds)
+    guard let hitWin = snapshot.windows.first(where: { $0.frame.contains(pt) }) else {
         emitJSON(["ok": true, "target": NSNull()])
     }
     var target = windowTargetDict(hitWin)
 
-    if AXIsProcessTrusted() {
+    // Skip sub-element AX hit-testing when the owning app also hosts an excluded
+    // fullscreen pick overlay (i.e. RokBot itself), because AXUIElementCopyElementAtPosition
+    // would hit the transparent overlay instead of the real window underneath.
+    if AXIsProcessTrusted() && !snapshot.excludedOwnerPids.contains(hitWin.pid) {
         let appEl = AXUIElementCreateApplication(hitWin.pid)
         var hitEl: AXUIElement?
         if AXUIElementCopyElementAtPosition(appEl, Float(x), Float(y), &hitEl) == .success,
@@ -602,8 +629,9 @@ func handleInspectArea(_ flags: [String: String]) -> Never {
         emitError("inspect-area requires --x, --y, --width, --height (> 0)")
     }
     let excludePid = flags["exclude-pid"].flatMap { pid_t($0) }
+    let excludeWindowIds = parseWindowIdSet(flags["exclude-window-ids"])
     let area = CGRect(x: x, y: y, width: w, height: h)
-    let windows = onScreenNormalWindows(excludePid: excludePid)
+    let windows = onScreenNormalWindows(excludePid: excludePid, excludeWindowIds: excludeWindowIds).windows
     var bestWin: CGWindowInfoEntry? = nil
     var bestOverlap: Double = 0
     for win in windows {

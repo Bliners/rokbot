@@ -19,11 +19,13 @@ import {
   getDesktopBridge,
   type ScreenPickBotMeta,
   type ScreenPickItem,
+  type SpotlightHoldPickKey,
 } from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Composer } from '@/components/chat/Composer';
 import { LightboxModal } from '@/components/chat/LightboxModal';
 import { TranscriptList } from '@/components/chat/TranscriptList';
+import { VoiceCallHostContext, VoiceCallOverlay } from '@/components/chat/VoiceCallOverlay';
 
 const DRAG_THRESHOLD_PX = 4;
 const SPOTLIGHT_WIDTH = 500;
@@ -33,10 +35,36 @@ const SPOTLIGHT_ATTACH_MENU_HEIGHT = 332;
 const SPOTLIGHT_ATTACH_WITH_PICKS_HEIGHT = 396;
 const SPOTLIGHT_PICKER_HEIGHT = 416;
 const SPOTLIGHT_CHAT_HEIGHT = 560;
+const SPOTLIGHT_VOICE_CALL_HEIGHT = 600;
 const SPOTLIGHT_LIGHTBOX_WIDTH = 880;
 const SPOTLIGHT_LIGHTBOX_HEIGHT = 640;
+const HOLD_PICK_DELAY_MS = 300;
 const BOT_USAGE_STORAGE_KEY = 'rokbot.desktopMount.usage.v1';
 const EMPTY_ATTACHMENTS: never[] = [];
+
+function parseHoldPickKeyClient(raw: unknown): SpotlightHoldPickKey {
+  if (raw === 'Alt' || raw === 'Control' || raw === 'Meta' || raw === 'Shift' || raw === 'off') {
+    return raw;
+  }
+  return 'Alt';
+}
+
+function formatHoldPickKeyLabel(key: SpotlightHoldPickKey): string {
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  switch (key) {
+    case 'Alt':
+      return isMac ? '⌥' : 'Alt';
+    case 'Control':
+      return isMac ? '⌃' : 'Ctrl';
+    case 'Meta':
+      return isMac ? '⌘' : 'Win';
+    case 'Shift':
+      return isMac ? '⇧' : 'Shift';
+    case 'off':
+    default:
+      return '';
+  }
+}
 
 function readUsageCounts(): Record<string, number> {
   try {
@@ -105,6 +133,8 @@ export const SpotlightShell: React.FC = () => {
   const openChat = useChatStore((s) => s.openChat);
   const lightboxOpen = useUiStore((s) => Boolean(s.lightbox));
   const closeLightbox = useUiStore((s) => s.closeLightbox);
+  const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
+  const voiceCallOpen = Boolean(voiceCallAgentId);
 
   const [targetAgentId, setTargetAgentId] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -112,11 +142,14 @@ export const SpotlightShell: React.FC = () => {
   const [botQuery, setBotQuery] = useState('');
   const [activeBotIdx, setActiveBotIdx] = useState(0);
   const [pickModeActive, setPickModeActive] = useState(false);
+  const [holdPickKey, setHoldPickKey] = useState<SpotlightHoldPickKey>('Alt');
+  const [holdPickArmed, setHoldPickArmed] = useState(false);
   const [chatExpanded, setChatExpanded] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [switchedFlash, setSwitchedFlash] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const holdPickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isDraggingRef = useRef(false);
   const didDragRef = useRef(false);
   const dragOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -138,19 +171,19 @@ export const SpotlightShell: React.FC = () => {
 
   const setIgnoreMouse = useCallback(
     (ignore: boolean) => {
-      if (ignore && (isDraggingRef.current || lightboxOpen || attachMenuOpen)) return;
+      if (ignore && (isDraggingRef.current || lightboxOpen || attachMenuOpen || voiceCallOpen)) return;
       void getDesktopBridge()?.spotlight?.setIgnoreMouse?.(ignore)?.catch?.(() => undefined);
     },
-    [lightboxOpen, attachMenuOpen],
+    [lightboxOpen, attachMenuOpen, voiceCallOpen],
   );
 
-  // Force the floating window interactive whenever the Lightbox viewer or `+` popover is open
-  // so wheel zoom, drag pan, backdrop click, and menu items always receive events cleanly.
+  // Force the floating window interactive whenever the Lightbox viewer, `+` popover,
+  // or active Voice Call overlay is open so controls always receive pointer events cleanly.
   useEffect(() => {
-    if (lightboxOpen || attachMenuOpen) {
+    if (lightboxOpen || attachMenuOpen || voiceCallOpen) {
       void getDesktopBridge()?.spotlight?.setIgnoreMouse?.(false)?.catch?.(() => undefined);
     }
-  }, [lightboxOpen, attachMenuOpen]);
+  }, [lightboxOpen, attachMenuOpen, voiceCallOpen]);
 
   const focusComposerInput = useCallback(() => {
     requestAnimationFrame(() => {
@@ -240,6 +273,8 @@ export const SpotlightShell: React.FC = () => {
     sortedAgents.find((a) => a.id === hostSettings.mainAgentId) ??
     sortedAgents[0] ??
     null;
+  const selectedAgentRef = useRef(selectedAgent);
+  selectedAgentRef.current = selectedAgent;
 
   // Initialize default Bot selection
   useEffect(() => {
@@ -281,6 +316,88 @@ export const SpotlightShell: React.FC = () => {
     if (!sp || !selectedAgent) return;
     void sp.setBot(buildBotMeta(selectedAgent)).catch(() => undefined);
   }, [selectedAgent, buildBotMeta]);
+
+  // Refresh hold-to-pick modifier preference on mount and whenever Spotlight regains focus
+  useEffect(() => {
+    const refreshPrefs = () => {
+      const sp = getDesktopBridge()?.spotlight;
+      if (!sp?.getPrefs) return;
+      void sp
+        .getPrefs()
+        .then((prefs) => {
+          if (prefs) setHoldPickKey(parseHoldPickKeyClient(prefs.holdPickKey));
+        })
+        .catch(() => undefined);
+    };
+    refreshPrefs();
+    window.addEventListener('focus', refreshPrefs);
+    return () => window.removeEventListener('focus', refreshPrefs);
+  }, []);
+
+  // Hold configured modifier key (default Option/Alt) for 300ms while Spotlight is focused
+  // to jump directly into Screen Pick mode without conflicting with key combos like Option+Space.
+  useEffect(() => {
+    const clearHoldTimer = () => {
+      if (holdPickTimerRef.current !== null) {
+        clearTimeout(holdPickTimerRef.current);
+        holdPickTimerRef.current = null;
+      }
+      setHoldPickArmed(false);
+    };
+
+    if (holdPickKey === 'off' || lightboxOpen || pickerOpen || pickModeActive || voiceCallOpen) {
+      clearHoldTimer();
+      return;
+    }
+
+    const otherModifierPressed = (e: KeyboardEvent, key: SpotlightHoldPickKey): boolean => {
+      if (key === 'Alt') return e.ctrlKey || e.metaKey || e.shiftKey;
+      if (key === 'Control') return e.altKey || e.metaKey || e.shiftKey;
+      if (key === 'Meta') return e.altKey || e.ctrlKey || e.shiftKey;
+      if (key === 'Shift') return e.altKey || e.ctrlKey || e.metaKey;
+      return true;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      if (e.key === holdPickKey && !otherModifierPressed(e, holdPickKey)) {
+        if (e.repeat || holdPickTimerRef.current !== null) return;
+        setHoldPickArmed(true);
+        holdPickTimerRef.current = setTimeout(() => {
+          holdPickTimerRef.current = null;
+          setHoldPickArmed(false);
+          const sp = getDesktopBridge()?.screenPick;
+          if (sp) {
+            void sp.start({ bot: buildBotMeta(selectedAgentRef.current) }).catch(() => undefined);
+          }
+        }, HOLD_PICK_DELAY_MS);
+        return;
+      }
+      if (holdPickTimerRef.current !== null) {
+        clearHoldTimer();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === holdPickKey) {
+        clearHoldTimer();
+      }
+    };
+
+    const onBlur = () => {
+      clearHoldTimer();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+      clearHoldTimer();
+    };
+  }, [holdPickKey, lightboxOpen, pickerOpen, pickModeActive, voiceCallOpen, buildBotMeta]);
 
   // Attach a picked screen PNG directly into the target Bot's Composer draft attachments
   // and upload it in the background so sending emits a real image attachment bubble.
@@ -438,10 +555,14 @@ export const SpotlightShell: React.FC = () => {
     };
   }, [attachPickToAgent, clearTrackedPicks, cycleBot, detachPickById, focusComposerInput, selectAgent]);
 
-  // Dynamic window sizing (never clips Bot picker, `+` menu, or Lightbox viewer)
+  // Dynamic window sizing (never clips Bot picker, `+` menu, Voice Call, or Lightbox viewer)
   useEffect(() => {
     if (lightboxOpen) {
       void getDesktopBridge()?.spotlight?.resize?.(SPOTLIGHT_LIGHTBOX_WIDTH, SPOTLIGHT_LIGHTBOX_HEIGHT);
+      return;
+    }
+    if (voiceCallOpen) {
+      void getDesktopBridge()?.spotlight?.resize?.(SPOTLIGHT_WIDTH, SPOTLIGHT_VOICE_CALL_HEIGHT);
       return;
     }
     const nextH = chatExpanded
@@ -456,7 +577,7 @@ export const SpotlightShell: React.FC = () => {
             ? SPOTLIGHT_WITH_PICKS_HEIGHT
             : SPOTLIGHT_COMPACT_HEIGHT;
     void getDesktopBridge()?.spotlight?.resize?.(SPOTLIGHT_WIDTH, nextH);
-  }, [lightboxOpen, pickerOpen, attachMenuOpen, draftAttachments.length, chatExpanded]);
+  }, [lightboxOpen, voiceCallOpen, pickerOpen, attachMenuOpen, draftAttachments.length, chatExpanded]);
 
   const dismissSpotlight = () => {
     setPickerOpen(false);
@@ -571,11 +692,12 @@ export const SpotlightShell: React.FC = () => {
   const hasScreenPickDraft = draftAttachments.some((a) => draftToPickRef.current.has(a.id));
 
   return (
-    <div
-      data-testid="spotlight-shell"
-      className={`h-screen w-screen flex flex-col items-center justify-start p-2 bg-transparent pointer-events-none select-none overflow-hidden ${
-        isDragging ? 'cursor-grabbing' : ''
-      }`}
+    <VoiceCallHostContext.Provider value={true}>
+      <div
+        data-testid="spotlight-shell"
+        className={`relative h-screen w-screen flex flex-col items-center justify-start p-2 bg-transparent pointer-events-none select-none overflow-hidden ${
+          isDragging ? 'cursor-grabbing' : ''
+        }`}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -657,7 +779,9 @@ export const SpotlightShell: React.FC = () => {
                 className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
                   pickModeActive
                     ? 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                    : 'bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] text-[var(--rok-text-secondary)]'
+                    : holdPickArmed
+                      ? 'bg-[var(--rok-accent)]/15 text-[var(--rok-accent)] ring-2 ring-[var(--rok-accent)]/60'
+                      : 'bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] text-[var(--rok-text-secondary)]'
                 }`}
               >
                 <Crosshair className="w-3.5 h-3.5 shrink-0" />
@@ -681,7 +805,13 @@ export const SpotlightShell: React.FC = () => {
                 data-testid="spotlight-header-hint"
                 className="text-[10.5px] text-[var(--rok-text-muted)] pointer-events-none whitespace-nowrap"
               >
-                {bi('Tab 切 Bot · ↵ 发送 · Esc 关闭', 'Tab Bot · ↵ Send · Esc Close', lang)}
+                {holdPickKey !== 'off'
+                  ? bi(
+                      `长按 ${formatHoldPickKeyLabel(holdPickKey)} 指点 · Tab 切 Bot · Esc 关闭`,
+                      `Hold ${formatHoldPickKeyLabel(holdPickKey)} Point · Tab Bot · Esc Close`,
+                      lang,
+                    )
+                  : bi('Tab 切 Bot · ↵ 发送 · Esc 关闭', 'Tab Bot · ↵ Send · Esc Close', lang)}
               </span>
             )}
             {chatExpanded && (
@@ -877,7 +1007,9 @@ export const SpotlightShell: React.FC = () => {
         )}
       </div>
 
+      {voiceCallOpen && <VoiceCallOverlay />}
       {lightboxOpen && <LightboxModal />}
-    </div>
+      </div>
+    </VoiceCallHostContext.Provider>
   );
 };

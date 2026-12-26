@@ -25,6 +25,31 @@ export function defaultSpotlightShortcut(platform: DesktopPlatform | NodeJS.Plat
   return 'Control+Alt+Space';
 }
 
+export function parseMediaSourceWindowId(mediaSourceId: string | null | undefined): number | null {
+  if (!mediaSourceId) return null;
+  const match = /^window:(\d+):/.exec(String(mediaSourceId).trim());
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function buildHelperExcludeArgs(opts: {
+  excludePid?: number;
+  excludeWindowIds?: readonly number[];
+}): string[] {
+  const args: string[] = [];
+  if (typeof opts.excludePid === 'number' && Number.isInteger(opts.excludePid) && opts.excludePid > 0) {
+    args.push('--exclude-pid', String(opts.excludePid));
+  }
+  const ids = Array.from(
+    new Set((opts.excludeWindowIds ?? []).filter((id) => Number.isInteger(id) && id > 0)),
+  );
+  if (ids.length > 0) {
+    args.push('--exclude-window-ids', ids.join(','));
+  }
+  return args;
+}
+
 export function rectFromPoints(
   a: { x: number; y: number },
   b: { x: number; y: number },
@@ -126,6 +151,7 @@ export interface ScreenPickCaptureResult {
 export interface ScreenPickControllerDeps {
   platform: DesktopPlatform;
   excludePid?: number;
+  getExcludeWindowIds?: () => number[];
   helperPath?: string | null;
   getDisplays: () => ScreenPickDisplayInfo[];
   getDisplayNearestPoint: (pt: { x: number; y: number }) => ScreenPickDisplayInfo;
@@ -292,15 +318,26 @@ export class ScreenPickController {
     }
   }
 
+  private getHelperExcludeArgs(): string[] {
+    if (this.deps.getExcludeWindowIds) {
+      return buildHelperExcludeArgs({
+        excludePid: this.deps.excludePid,
+        excludeWindowIds: this.deps.getExcludeWindowIds(),
+      });
+    }
+    return buildHelperExcludeArgs({
+      excludePid: this.deps.excludePid ?? process.pid,
+    });
+  }
+
   private async defaultInspectPoint(pt: { x: number; y: number }): Promise<ScreenPickTarget | null> {
     const helper = await this.resolveHelperPath();
     if (helper) {
-      const exPid = this.deps.excludePid ?? process.pid;
       const res = await runHelperJson<ScreenPickHelperResult>(helper, [
         'inspect-point',
         '--x', String(Math.round(pt.x)),
         '--y', String(Math.round(pt.y)),
-        '--exclude-pid', String(exPid),
+        ...this.getHelperExcludeArgs(),
       ]);
       if (res?.ok) {
         return normalizeTarget(res.target);
@@ -334,14 +371,13 @@ export class ScreenPickController {
   private async defaultInspectArea(rect: ScreenPickRect): Promise<ScreenPickTarget | null> {
     const helper = await this.resolveHelperPath();
     if (helper) {
-      const exPid = this.deps.excludePid ?? process.pid;
       const res = await runHelperJson<ScreenPickHelperResult>(helper, [
         'inspect-area',
         '--x', String(Math.round(rect.x)),
         '--y', String(Math.round(rect.y)),
         '--width', String(Math.max(1, Math.round(rect.width))),
         '--height', String(Math.max(1, Math.round(rect.height))),
-        '--exclude-pid', String(exPid),
+        ...this.getHelperExcludeArgs(),
       ]);
       if (res?.ok && res.target) {
         const normalized = normalizeTarget(res.target, rect);
@@ -367,7 +403,6 @@ export class ScreenPickController {
 
     const helper = await this.resolveHelperPath();
     if (helper) {
-      const exPid = this.deps.excludePid ?? process.pid;
       const res = await runHelperJson<{
         ok?: boolean;
         base64?: string;
@@ -379,7 +414,7 @@ export class ScreenPickController {
           'screenshot',
           '--display-id', String(display.id),
           '--crop', `${localRect.x},${localRect.y},${localRect.width},${localRect.height}`,
-          '--exclude-pid', String(exPid),
+          ...this.getHelperExcludeArgs(),
           '--format', 'png',
         ],
         8000,
