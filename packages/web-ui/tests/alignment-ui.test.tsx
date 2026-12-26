@@ -9,6 +9,7 @@ import {
   parseCanvasFeedbackPrompt,
 } from '../src/components/chat/CanvasFeedbackCard';
 import { stripScreenContextPrefix } from '../src/components/chat/TranscriptEntryCard';
+import { appendVoiceTranscriptLine } from '../src/components/chat/VoiceCallOverlay';
 import { useChatStore } from '../src/stores/chat-store';
 import { useRosterStore } from '../src/stores/roster-store';
 import { useSessionStore } from '../src/stores/session-store';
@@ -291,5 +292,20 @@ describe('Grok Bot 1.15.1 alignment UI', () => {
     expect(screen.getByTestId('canvas-feedback-region-box')).toBeTruthy();
     expect(screen.getByTestId('canvas-feedback-sentiment-dislike')).toBeTruthy();
     expect(screen.getByTestId('canvas-feedback-comment').textContent).toBe('按钮对比度不够');
+  });
+
+  it('appendVoiceTranscriptLine preserves alternating turns across barge-in and deduplicates done events', () => {
+    let lines = appendVoiceTranscriptLine([], { id: 'u1', role: 'user', text: '听得见吗？' });
+    lines = appendVoiceTranscriptLine(lines, { id: 'resp-1', role: 'assistant', text: '听得很清楚！' });
+    lines = appendVoiceTranscriptLine(lines, { id: 'resp-1', role: 'assistant', text: '听得很清楚！有什么我可以帮你的？' });
+    lines = appendVoiceTranscriptLine(lines, { id: 'u2', role: 'user', text: '看得到我的屏幕吗？' });
+    lines = appendVoiceTranscriptLine(lines, { id: 'resp-2', role: 'assistant', text: '看得到，正在看小红书后台。' });
+    lines = appendVoiceTranscriptLine(lines, { id: 'u3', role: 'user', text: '帮我切换 tab' });
+    lines = appendVoiceTranscriptLine(lines, { id: 'resp-3', role: 'assistant', text: '好的，马上为你切换。' });
+
+    expect(lines).toHaveLength(6);
+    expect(lines.map((l) => l.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user', 'assistant']);
+    expect(lines[1]?.text).toBe('听得很清楚！有什么我可以帮你的？');
+    expect(lines[3]?.text).toBe('看得到，正在看小红书后台。');
   });
 });

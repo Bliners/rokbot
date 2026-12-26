@@ -55,11 +55,39 @@ export const VoiceCallHostContext = createContext(false);
 
 type VoiceCallActivity = 'quiet' | 'caller-speaking' | 'agent-thinking' | 'agent-speaking';
 
-interface VoiceTranscriptLine {
+export interface VoiceTranscriptLine {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestampMs?: number;
+}
+
+/**
+ * Appends a finalized voice turn while preserving alternating history across barge-in
+ * and deduplicating repeated events (`audio_transcript.done` + `response.done`) for the same turn.
+ */
+export function appendVoiceTranscriptLine(
+  prev: readonly VoiceTranscriptLine[],
+  next: VoiceTranscriptLine,
+): VoiceTranscriptLine[] {
+  const cleanText = next.text.trim();
+  if (!cleanText) return [...prev];
+  const existingIdx = prev.findIndex((item) => item.id === next.id && item.role === next.role);
+  if (existingIdx >= 0) {
+    const existing = prev[existingIdx]!;
+    if (existing.text === cleanText) return [...prev];
+    const updated = [...prev];
+    updated[existingIdx] = {
+      ...existing,
+      text: cleanText.length >= existing.text.length ? cleanText : existing.text,
+    };
+    return updated;
+  }
+  const last = prev[prev.length - 1];
+  if (last && last.role === next.role && last.text === cleanText) {
+    return [...prev];
+  }
+  return [...prev.slice(-29), { ...next, text: cleanText }];
 }
 
 interface VoiceOptionPill {
@@ -468,6 +496,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const activeOutputStartMsRef = useRef<number>(0);
   const receivedMp3RespRef = useRef<string | null>(null);
   const currentRespTextRef = useRef<string>('');
+  const activeRespIdRef = useRef<string | null>(null);
+  const lastCommittedRespRef = useRef<{ id: string; text: string } | null>(null);
   const userEndedRef = useRef(false);
   const mutedRef = useRef(muted);
   const speakerMutedRef = useRef(speakerMuted);
@@ -583,16 +613,42 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     }
   }, [captionsOpen, transcriptLines, streamingBotLine]);
 
+  const commitPendingBotLine = useCallback((explicitId?: string, explicitText?: string): string => {
+    const text = (explicitText ?? currentRespTextRef.current).trim();
+    const id = explicitId || activeRespIdRef.current || `bot-${Date.now()}`;
+    currentRespTextRef.current = '';
+    activeRespIdRef.current = null;
+    setStreamingBotLine('');
+    if (text) {
+      lastCommittedRespRef.current = { id, text };
+      setTranscriptLines((prev) =>
+        appendVoiceTranscriptLine(prev, {
+          id,
+          role: 'assistant',
+          text,
+          timestampMs: Date.now(),
+        }),
+      );
+    }
+    return text;
+  }, []);
+
   /**
    * Captures the currently playing assistant item ID and played `audio_end_ms` BEFORE
-   * stopping playback, then emits `response.cancel` + `conversation.item.truncate`.
+   * stopping playback, commits any streamed reply text so it never vanishes on barge-in,
+   * then emits `response.cancel` + `conversation.item.truncate`.
    */
   const triggerBargeIn = useCallback(() => {
+    const hasPendingText = currentRespTextRef.current.trim().length > 0;
     const hasPlayingOutput =
       Boolean(activeAudioRef.current) ||
       activePcmSourcesRef.current.size > 0 ||
       Boolean(activeOutputItemIdRef.current) ||
       activityRef.current === 'agent-speaking';
+
+    if (hasPendingText) {
+      commitPendingBotLine();
+    }
 
     if (!hasPlayingOutput) return;
 
@@ -1216,17 +1272,30 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               } else if (msg.type === 'input_audio_buffer.speech_stopped') {
                 setActivity('agent-thinking');
               } else if (msg.type === 'response.created') {
+                commitPendingBotLine();
                 receivedMp3RespRef.current = null;
-                currentRespTextRef.current = '';
+                activeRespIdRef.current = msg.response?.id ?? msg.response_id ?? `bot-${Date.now()}`;
                 activeOutputItemIdRef.current = null;
-                setStreamingBotLine('');
                 setActivity('agent-thinking');
               } else if (msg.type === 'response.output_item.added' && msg.item?.id) {
                 activeOutputItemIdRef.current = msg.item.id;
               } else if (msg.type === 'response.audio_transcript.delta' && msg.delta) {
+                if (!activeRespIdRef.current) {
+                  activeRespIdRef.current = msg.response_id ?? msg.response?.id ?? `bot-${Date.now()}`;
+                }
                 currentRespTextRef.current += msg.delta;
                 setStreamingBotLine(currentRespTextRef.current);
                 setActivity('agent-speaking');
+              } else if (msg.type === 'response.audio_transcript.done') {
+                commitPendingBotLine(
+                  msg.response_id ?? msg.response?.id,
+                  msg.transcript || currentRespTextRef.current,
+                );
+              } else if (msg.type === 'response.cancelled') {
+                commitPendingBotLine(msg.response?.id ?? msg.response_id);
+                if (!activeAudioRef.current && activePcmSourcesRef.current.size === 0) {
+                  setActivity('quiet');
+                }
               } else if (msg.type === 'response.audio.mp3' && msg.audio) {
                 receivedMp3RespRef.current = msg.response_id ?? 'mp3';
                 if (msg.item_id) activeOutputItemIdRef.current = msg.item_id;
@@ -1245,19 +1314,15 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               ) {
                 const tr = msg.transcript.trim();
                 if (tr) {
-                  setTranscriptLines((prev) => {
-                    const last = prev[prev.length - 1];
-                    if (last && last.role === 'user' && last.text === tr) return prev;
-                    return [
-                      ...prev.slice(-29),
-                      {
-                        id: msg.item_id ?? `user-${Date.now()}`,
-                        role: 'user',
-                        text: tr,
-                        timestampMs: Date.now(),
-                      },
-                    ];
-                  });
+                  commitPendingBotLine();
+                  setTranscriptLines((prev) =>
+                    appendVoiceTranscriptLine(prev, {
+                      id: msg.item_id ?? `user-${Date.now()}`,
+                      role: 'user',
+                      text: tr,
+                      timestampMs: Date.now(),
+                    }),
+                  );
                 }
                 setActivity('agent-thinking');
               } else if (msg.type === 'error') {
@@ -1287,18 +1352,13 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 pushToast(friendlyMsg, 'danger');
               } else if (msg.type === 'response.done') {
                 const respId = msg.response?.id ?? msg.response_id;
-                const finalText = currentRespTextRef.current.trim();
-                setStreamingBotLine('');
+                const committed = commitPendingBotLine(respId);
+                const finalText =
+                  committed ||
+                  (respId && lastCommittedRespRef.current?.id === respId
+                    ? lastCommittedRespRef.current.text
+                    : '');
                 if (finalText) {
-                  setTranscriptLines((prev) => [
-                    ...prev.slice(-29),
-                    {
-                      id: respId ?? `bot-${Date.now()}`,
-                      role: 'assistant',
-                      text: finalText,
-                      timestampMs: Date.now(),
-                    },
-                  ]);
                   if (
                     receivedMp3RespRef.current !== respId &&
                     !activeAudioRef.current &&
@@ -1750,11 +1810,16 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const sendVoiceText = (rawText: string): boolean => {
     const text = rawText.trim();
     if (!text) return false;
+    commitPendingBotLine();
     triggerBargeIn();
-    setTranscriptLines((prev) => [
-      ...prev.slice(-29),
-      { id: `local-user-${Date.now()}`, role: 'user', text, timestampMs: Date.now() },
-    ]);
+    setTranscriptLines((prev) =>
+      appendVoiceTranscriptLine(prev, {
+        id: `local-user-${Date.now()}`,
+        role: 'user',
+        text,
+        timestampMs: Date.now(),
+      }),
+    );
     setActivity('agent-thinking');
 
     const ws = wsRef.current;

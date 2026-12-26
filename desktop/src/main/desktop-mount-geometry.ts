@@ -56,12 +56,12 @@ export function computeAnchoredMountBounds(
   compactSize: number = DESKTOP_MOUNT_COMPACT_SIZE,
 ): AnchoredMountBounds {
   const safeWidth = Math.max(
-    72,
-    Math.min(Math.min(360, Math.max(72, area.width)), Math.round(Number(size.width) || compactSize)),
+    compactSize,
+    Math.min(Math.min(360, Math.max(compactSize, area.width)), Math.round(Number(size.width) || compactSize)),
   );
   const safeHeight = Math.max(
-    72,
-    Math.min(Math.min(460, Math.max(72, area.height)), Math.round(Number(size.height) || compactSize)),
+    compactSize,
+    Math.min(Math.min(540, Math.max(compactSize, area.height)), Math.round(Number(size.height) || compactSize)),
   );
 
   const clampedOrb = clampOrbPosition(orb.x, orb.y, area, compactSize);
@@ -70,49 +70,43 @@ export function computeAnchoredMountBounds(
 
   const orbCenterX = orbX + compactSize / 2;
   const displayCenterX = area.x + area.width / 2;
-  const fitsRightFromOrb = orbX + safeWidth <= area.x + area.width;
-  const fitsLeftFromOrb = orbX + compactSize - safeWidth >= area.x;
+  const spaceRight = Math.max(compactSize, area.x + area.width - orbX);
+  const spaceLeft = Math.max(compactSize, orbX + compactSize - area.x);
 
   let horizontalAlign: 'left' | 'right';
-  let winX: number;
-  if (orbCenterX <= displayCenterX && fitsRightFromOrb) {
+  if (orbCenterX <= displayCenterX && spaceRight >= safeWidth) {
     horizontalAlign = 'left';
-    winX = orbX;
-  } else if (fitsLeftFromOrb) {
+  } else if (spaceLeft >= safeWidth) {
     horizontalAlign = 'right';
-    winX = orbX + compactSize - safeWidth;
   } else {
-    horizontalAlign = fitsRightFromOrb ? 'left' : 'right';
-    winX = horizontalAlign === 'left' ? orbX : orbX + compactSize - safeWidth;
+    horizontalAlign = spaceRight >= spaceLeft ? 'left' : 'right';
   }
-  const maxWinX = area.x + Math.max(0, area.width - safeWidth);
-  winX = Math.round(Math.max(area.x, Math.min(maxWinX, winX)));
+  const finalWidth = Math.round(
+    Math.max(compactSize, Math.min(safeWidth, horizontalAlign === 'left' ? spaceRight : spaceLeft)),
+  );
+  const winX = Math.round(horizontalAlign === 'left' ? orbX : orbX + compactSize - finalWidth);
 
-  const fitsDownFromOrb = orbY + safeHeight <= area.y + area.height;
-  const fitsUpFromOrb = orbY + compactSize - safeHeight >= area.y;
+  const spaceDown = Math.max(compactSize, area.y + area.height - orbY);
+  const spaceUp = Math.max(compactSize, orbY + compactSize - area.y);
 
   let verticalAlign: 'top' | 'bottom';
-  let winY: number;
-  if (fitsDownFromOrb) {
+  if (spaceDown >= safeHeight) {
     verticalAlign = 'top';
-    winY = orbY;
-  } else if (fitsUpFromOrb) {
+  } else if (spaceUp >= safeHeight) {
     verticalAlign = 'bottom';
-    winY = orbY + compactSize - safeHeight;
   } else {
-    const spaceBelow = area.y + area.height - (orbY + compactSize);
-    const spaceAbove = orbY - area.y;
-    verticalAlign = spaceBelow >= spaceAbove ? 'top' : 'bottom';
-    winY = verticalAlign === 'top' ? orbY : orbY + compactSize - safeHeight;
+    verticalAlign = spaceDown >= spaceUp ? 'top' : 'bottom';
   }
-  const maxWinY = area.y + Math.max(0, area.height - safeHeight);
-  winY = Math.round(Math.max(area.y, Math.min(maxWinY, winY)));
+  const finalHeight = Math.round(
+    Math.max(compactSize, Math.min(safeHeight, verticalAlign === 'top' ? spaceDown : spaceUp)),
+  );
+  const winY = Math.round(verticalAlign === 'top' ? orbY : orbY + compactSize - finalHeight);
 
   return {
     x: winX,
     y: winY,
-    width: safeWidth,
-    height: safeHeight,
+    width: finalWidth,
+    height: finalHeight,
     horizontalAlign,
     verticalAlign,
     orbX,

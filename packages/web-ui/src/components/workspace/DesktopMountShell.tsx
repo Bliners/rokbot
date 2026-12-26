@@ -14,7 +14,7 @@ import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 const DRAG_THRESHOLD_PX = 4;
 const COMPACT_ORB_WINDOW_SIZE = 84;
 const CALL_PILL_WINDOW_SIZE = { width: 244, height: 92 };
-const MENU_WINDOW_SIZE = { width: 264, height: 416 };
+const MENU_WINDOW_SIZE = { width: 244, height: 488 };
 const BOT_USAGE_STORAGE_KEY = 'rokbot.desktopMount.usage.v1';
 
 function readUsageCounts(): Record<string, number> {
@@ -330,8 +330,6 @@ export const DesktopMountShell: React.FC = () => {
     align.horizontalAlign === 'right' ? 'flex-row-reverse' : 'flex-row'
   }`;
 
-  const paddingClass = menuOpen ? 'p-3' : '';
-
   return (
     <div
       data-testid="desktop-mount-shell"
@@ -347,13 +345,13 @@ export const DesktopMountShell: React.FC = () => {
         setGazeOffset({ x: Math.max(-4, Math.min(4, nx)), y: Math.max(-4, Math.min(4, ny)) });
       }}
       onPointerLeave={() => setGazeOffset({ x: 0, y: 0 })}
-      className={`h-screen w-screen bg-transparent pointer-events-none select-none overflow-hidden flex ${outerAlignClass} ${paddingClass} ${
+      className={`h-screen w-screen bg-transparent pointer-events-none select-none overflow-hidden flex ${outerAlignClass} ${
         isDragging ? 'cursor-grabbing' : ''
       }`}
     >
       <div
         data-testid="desktop-mount-stack"
-        className={`relative flex ${stackClass} gap-2`}
+        className={`relative h-full max-h-full min-h-0 flex ${stackClass} gap-2`}
       >
         <div className={`flex items-center gap-2 ${rowClass}`}>
           <button
@@ -449,15 +447,17 @@ export const DesktopMountShell: React.FC = () => {
                 void getDesktopBridge()?.desktopMount?.setIgnoreMouse(true);
               }
             }}
-            className="pointer-events-auto w-[228px] rounded-[16px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] p-1.5 flex flex-col gap-1 text-[12px]"
+            className={`pointer-events-auto flex-1 min-h-0 max-h-[392px] w-[232px] mx-1 ${
+              align.verticalAlign === 'bottom' ? 'mt-0.5' : 'mb-0.5'
+            } rounded-[16px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.12] dark:border-white/[0.15] shadow-[0_2px_8px_rgba(0,0,0,0.08)] p-1.5 flex flex-col gap-1 overflow-hidden text-[12px]`}
           >
-            <div className="px-2 pt-1 pb-0.5 flex items-center justify-between text-[11px] font-medium text-[var(--rok-text-muted)]">
+            <div className="px-2 pt-1 pb-0.5 shrink-0 flex items-center justify-between text-[11px] font-medium text-[var(--rok-text-muted)]">
               <span>{bi('切换 Bot', 'Switch Bot', lang)}</span>
               <span className="tabular-nums">{sortedBots.length}</span>
             </div>
 
             {sortedBots.length > 8 && (
-              <div className="px-1 pb-0.5">
+              <div className="px-1 pb-0.5 shrink-0">
                 <div className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center gap-1.5">
                   <Search className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
                   <input
@@ -473,7 +473,7 @@ export const DesktopMountShell: React.FC = () => {
 
             <div
               data-testid="desktop-mount-bot-list"
-              className="max-h-[224px] overflow-y-auto space-y-0.5 pr-0.5"
+              className="flex-1 min-h-0 overflow-y-auto space-y-0.5 pr-0.5"
             >
               {filteredBots.map((a) => {
                 const isSelected = a.id === activeAgent?.id;
@@ -514,7 +514,7 @@ export const DesktopMountShell: React.FC = () => {
               )}
             </div>
 
-            <div className="border-t border-[var(--rok-border-subtle)] pt-1 space-y-0.5">
+            <div className="border-t border-[var(--rok-border-subtle)] pt-1 shrink-0 space-y-0.5">
               <button
                 type="button"
                 data-testid="desktop-mount-quick-ask-btn"

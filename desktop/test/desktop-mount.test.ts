@@ -89,6 +89,29 @@ describe('DesktopMount geometry helpers', () => {
     expect(bottomLeft.x).toBe(12);
     expect(bottomLeft.y + bottomLeft.height).toBe(800 + DESKTOP_MOUNT_COMPACT_SIZE);
   });
+
+  it('never shifts the orb position even when tall menu hits mid-screen or constrained display height', () => {
+    const shortArea = { x: 0, y: 0, width: 1280, height: 640 };
+    const positions = [
+      { x: 12, y: 16 },
+      { x: 1180, y: 16 },
+      { x: 12, y: 540 },
+      { x: 1180, y: 540 },
+      { x: 640, y: 310 },
+      { x: 960, y: 290 },
+    ];
+    for (const orb of positions) {
+      const res = computeAnchoredMountBounds(orb, { width: 244, height: 488 }, shortArea);
+      const renderedOrbX = res.horizontalAlign === 'left' ? res.x : res.x + res.width - DESKTOP_MOUNT_COMPACT_SIZE;
+      const renderedOrbY = res.verticalAlign === 'top' ? res.y : res.y + res.height - DESKTOP_MOUNT_COMPACT_SIZE;
+      expect(renderedOrbX).toBe(orb.x);
+      expect(renderedOrbY).toBe(orb.y);
+      expect(res.x).toBeGreaterThanOrEqual(shortArea.x);
+      expect(res.y).toBeGreaterThanOrEqual(shortArea.y);
+      expect(res.x + res.width).toBeLessThanOrEqual(shortArea.x + shortArea.width);
+      expect(res.y + res.height).toBeLessThanOrEqual(shortArea.y + shortArea.height);
+    }
+  });
 });
 
 describe('Spotlight transparent options and bounds helpers', () => {
