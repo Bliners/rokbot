@@ -346,24 +346,27 @@
     if (e.key === 'Escape') closeLb();
   });
 
-  // 7. Lazy-load Launch Video
-  var playBtn = $('#videoPlayBtn');
-  var videoBox = $('#videoBox');
-  if (playBtn && videoBox) {
-    playBtn.addEventListener('click', function () {
-      var src = playBtn.getAttribute('data-video-src');
-      var poster = playBtn.getAttribute('data-video-poster');
+  // 7. Lazy-load Launch Videos (supports multiple video cards cleanly)
+  $$('.video-box').forEach(function (box) {
+    var btn = $('.video-play-btn', box);
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+      var src = btn.getAttribute('data-video-src');
+      var poster = btn.getAttribute('data-video-poster');
       if (!src) return;
+      $$('.video-box video').forEach(function (other) {
+        if (!other.paused) other.pause();
+      });
       var v = document.createElement('video');
       v.src = src;
       if (poster) v.poster = poster;
       v.controls = true;
       v.autoplay = true;
       v.playsInline = true;
-      videoBox.innerHTML = '';
-      videoBox.appendChild(v);
+      box.innerHTML = '';
+      box.appendChild(v);
     });
-  }
+  });
 
   // 8. Copy code buttons
   $$('[data-copy-target]').forEach(function (btn) {

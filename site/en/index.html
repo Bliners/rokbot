@@ -52,6 +52,15 @@
         "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r3",
         "duration": "PT1M24S",
         "inLanguage": "en"
+      },
+      {
+        "@type": "VideoObject",
+        "name": "RokBot 1.0 Intro Film (Original)",
+        "description": "A 92-second daylight-studio intro film following one release day: personal memory, group chat, live dashboards, voice transcripts, cloud computer, and mobile approval.",
+        "thumbnailUrl": "https://rokbot.cosfoc.com/img/intro-poster-v1.png?v=1.0",
+        "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro-v1.mp4?v=1.0",
+        "duration": "PT1M32S",
+        "inLanguage": "en"
       }
     ]
   }</script>
@@ -292,20 +301,49 @@
     <section class="section" id="video">
       <div class="container">
         <div class="section-head reveal">
-          <h2>1080p Launch Film</h2>
-          <p>84 seconds of real interaction: desktop Point &amp; Ask, screen-aware voice calls, pin-to-edit pages, instant stop, and mobile sync.</p>
+          <h2>1080p Launch Films</h2>
+          <p>Watch the 2.0 film for the latest desktop interactions, or the original 1.0 film for the core workflow.</p>
         </div>
-        <div class="video-box reveal" id="videoBox">
-          <img src="/img/intro-poster.png?v=2.0-r3" alt="Watch the RokBot 2.0 Launch Film" />
-          <button class="video-play-btn" id="videoPlayBtn" type="button"
-            data-video-src="/media/rokbot-intro.mp4?v=2.0-r3"
-            data-video-poster="/img/intro-poster.png?v=2.0-r3"
-            aria-label="Play launch film">
-            <span class="play-circle">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-            </span>
-            <span class="play-label">Play Launch Film (1:24)</span>
-          </button>
+        <div class="video-grid reveal">
+          <article class="video-card">
+            <div class="video-card-head">
+              <span class="video-tag">2.0 New</span>
+              <h3>RokBot 2.0 Launch Film (1:24)</h3>
+              <p>Desktop Point &amp; Ask, screen-aware voice calls, pin-to-edit dashboards, instant stop, and mobile sync.</p>
+            </div>
+            <div class="video-box" id="videoBox">
+              <img src="/img/intro-poster.png?v=2.0-r3" alt="Watch the RokBot 2.0 Launch Film" />
+              <button class="video-play-btn" id="videoPlayBtn" type="button"
+                data-video-src="/media/rokbot-intro.mp4?v=2.0-r3"
+                data-video-poster="/img/intro-poster.png?v=2.0-r3"
+                aria-label="Play RokBot 2.0 launch film">
+                <span class="play-circle">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </span>
+                <span class="play-label">Play 2.0 Film (1:24)</span>
+              </button>
+            </div>
+          </article>
+
+          <article class="video-card">
+            <div class="video-card-head">
+              <span class="video-tag is-muted">1.0 Intro</span>
+              <h3>RokBot Original Intro Film (1:32)</h3>
+              <p>Follow one release day: personal memory, group chat, live dashboards, voice transcripts, cloud computer, and mobile approval.</p>
+            </div>
+            <div class="video-box" id="videoBoxV1">
+              <img src="/img/intro-poster-v1.png?v=1.0" alt="Watch the RokBot 1.0 Original Intro Film" />
+              <button class="video-play-btn" id="videoPlayBtnV1" type="button"
+                data-video-src="/media/rokbot-intro-v1.mp4?v=1.0"
+                data-video-poster="/img/intro-poster-v1.png?v=1.0"
+                aria-label="Play RokBot 1.0 intro film">
+                <span class="play-circle">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </span>
+                <span class="play-label">Play 1.0 Intro (1:32)</span>
+              </button>
+            </div>
+          </article>
         </div>
       </div>
     </section>

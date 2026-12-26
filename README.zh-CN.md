@@ -37,10 +37,27 @@
 ## 产品演示
 
 <div align="center">
-  <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r3">
-    <img src="docs/assets/intro-poster-zh.png" alt="点击播放 RokBot 2.0 1080p 中文产品宣传片（1:22）" width="90%" />
-  </a>
-  <p><strong>▶ 点击上方封面立即播放 1080p 宣传片</strong> — <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r3">中文版 (1:22)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r3">English (1:24)</a> · <a href="https://rokbot.cosfoc.com/#video">官网播放页</a></p>
+  <table>
+    <tr>
+      <th align="center">2.0 新特性宣传片</th>
+      <th align="center">初版基础介绍片</th>
+    </tr>
+    <tr>
+      <td align="center">
+        <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r3">
+          <img src="docs/assets/intro-poster-zh.png" alt="点击播放 RokBot 2.0 1080p 中文产品宣传片（1:22）" width="100%" />
+        </a><br />
+        <a href="https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r3">中文版 (1:22)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro.mp4?v=2.0-r3">English (1:24)</a>
+      </td>
+      <td align="center">
+        <a href="https://rokbot.cosfoc.com/media/rokbot-intro-v1-zh.mp4?v=1.0">
+          <img src="docs/assets/intro-poster-v1-zh.png" alt="点击播放 RokBot 初版 1080p 中文基础介绍片（1:31）" width="100%" />
+        </a><br />
+        <a href="https://rokbot.cosfoc.com/media/rokbot-intro-v1-zh.mp4?v=1.0">中文版 (1:31)</a> · <a href="https://rokbot.cosfoc.com/media/rokbot-intro-v1.mp4?v=1.0">English (1:32)</a>
+      </td>
+    </tr>
+  </table>
+  <p><strong>▶ 点击任意封面播放 1080p 宣传片</strong> — 或前往 <a href="https://rokbot.cosfoc.com/#video">官网播放页</a></p>
 </div>
 
 | 桌面端工作台 | 移动端原生体验 |

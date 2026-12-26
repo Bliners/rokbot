@@ -52,6 +52,15 @@
         "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro-zh.mp4?v=2.0-r3",
         "duration": "PT1M22S",
         "inLanguage": "zh-CN"
+      },
+      {
+        "@type": "VideoObject",
+        "name": "RokBot 基础介绍片（初版）",
+        "description": "91 秒亮色发布会风格基础介绍片，以一次新版本发布为主线，展示专属记忆、群聊分工、互动看板、语音通话摘要、云电脑与手机审批体验。",
+        "thumbnailUrl": "https://rokbot.cosfoc.com/img/intro-poster-v1-zh.png?v=1.0",
+        "contentUrl": "https://rokbot.cosfoc.com/media/rokbot-intro-v1-zh.mp4?v=1.0",
+        "duration": "PT1M31S",
+        "inLanguage": "zh-CN"
       }
     ]
   }</script>
@@ -293,19 +302,48 @@
       <div class="container">
         <div class="section-head reveal">
           <h2>1080p 产品宣传片</h2>
-          <p>82 秒实机演示桌面常驻、指点屏幕、看屏语音通话、图钉批注改页、电脑实操急停与手机同步。</p>
+          <p>新版 2.0 重点展示桌面新交互，初版视频带你完整了解日常基础功能。</p>
         </div>
-        <div class="video-box reveal" id="videoBox">
-          <img src="/img/intro-poster-zh.png?v=2.0-r3" alt="RokBot 2.0 中文产品宣传片封面" />
-          <button class="video-play-btn" id="videoPlayBtn" type="button"
-            data-video-src="/media/rokbot-intro-zh.mp4?v=2.0-r3"
-            data-video-poster="/img/intro-poster-zh.png?v=2.0-r3"
-            aria-label="播放宣传片">
-            <span class="play-circle">
-              <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-            </span>
-            <span class="play-label">播放产品宣传片 (1:22)</span>
-          </button>
+        <div class="video-grid reveal">
+          <article class="video-card">
+            <div class="video-card-head">
+              <span class="video-tag">2.0 新特性</span>
+              <h3>RokBot 2.0 宣传片 (1:22)</h3>
+              <p>桌面常驻、指点屏幕、看屏语音通话、图钉批注改页、实操急停与手机同步。</p>
+            </div>
+            <div class="video-box" id="videoBox">
+              <img src="/img/intro-poster-zh.png?v=2.0-r3" alt="RokBot 2.0 中文产品宣传片封面" />
+              <button class="video-play-btn" id="videoPlayBtn" type="button"
+                data-video-src="/media/rokbot-intro-zh.mp4?v=2.0-r3"
+                data-video-poster="/img/intro-poster-zh.png?v=2.0-r3"
+                aria-label="播放 RokBot 2.0 宣传片">
+                <span class="play-circle">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </span>
+                <span class="play-label">播放 2.0 宣传片 (1:22)</span>
+              </button>
+            </div>
+          </article>
+
+          <article class="video-card">
+            <div class="video-card-head">
+              <span class="video-tag is-muted">初版基础介绍</span>
+              <h3>RokBot 基础介绍片 (1:31)</h3>
+              <p>从早上九点到下午三点：专属记忆、群聊分工、互动看板、语音通话摘要、云电脑与手机审批。</p>
+            </div>
+            <div class="video-box" id="videoBoxV1">
+              <img src="/img/intro-poster-v1-zh.png?v=1.0" alt="RokBot 初版中文基础介绍片封面" />
+              <button class="video-play-btn" id="videoPlayBtnV1" type="button"
+                data-video-src="/media/rokbot-intro-v1-zh.mp4?v=1.0"
+                data-video-poster="/img/intro-poster-v1-zh.png?v=1.0"
+                aria-label="播放初版基础介绍片">
+                <span class="play-circle">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </span>
+                <span class="play-label">播放初版介绍片 (1:31)</span>
+              </button>
+            </div>
+          </article>
         </div>
       </div>
     </section>
