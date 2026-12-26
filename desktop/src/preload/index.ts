@@ -491,20 +491,23 @@ const bridge: RokBotDesktopBridge = {
         let seq = 0;
         while (offset < totalSize) {
           const end = Math.min(totalSize, offset + STAGE_CHUNK_BYTES);
-          let buf: ArrayBuffer;
+          let bytes: Uint8Array;
           if (isBlobLike(blob)) {
-            buf = await blob.slice(offset, end).arrayBuffer();
-          } else if (blob instanceof Uint8Array) {
-            buf = blob.slice(offset, end).buffer;
+            bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+          } else if (ArrayBuffer.isView(blob)) {
+            const view = new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength);
+            bytes = view.slice(offset, end);
           } else {
-            buf = blob.slice(offset, end);
+            bytes = new Uint8Array(blob.slice(offset, end));
           }
           seq += 1;
           const mySeq = seq;
           const ackP = new Promise<void>((resolve, reject) => {
             ackWaiters.set(mySeq, { resolve, reject });
           });
-          port1.postMessage({ op: 'chunk', seq: mySeq, bytes: buf }, [buf]);
+          // Note: Electron 45 MessagePortMain deserializes transferred ArrayBuffers in the
+          // transfer list as `evt.data === null`; send structured-cloned Uint8Array chunks instead.
+          port1.postMessage({ op: 'chunk', seq: mySeq, bytes });
           await ackP;
           offset = end;
         }

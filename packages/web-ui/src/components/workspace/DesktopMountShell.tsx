@@ -39,7 +39,7 @@ export const DesktopMountShell: React.FC = () => {
     const bridge = getDesktopBridge();
     if (!bridge?.desktopMount) return;
     if (menuOpen) {
-      void bridge.desktopMount.resize(220, 220);
+      void bridge.desktopMount.resize(220, 250);
       void bridge.desktopMount.setIgnoreMouse(false);
     } else if (callState.visible && callState.phase && callState.phase !== 'idle' && callState.phase !== 'ended') {
       void bridge.desktopMount.resize(220, 92);
@@ -97,7 +97,7 @@ export const DesktopMountShell: React.FC = () => {
       className="h-screen w-screen bg-transparent select-none overflow-hidden flex items-center justify-center p-2"
     >
       <div
-        className="relative flex items-center gap-2"
+        className="relative flex flex-col items-center gap-2"
         onMouseEnter={() => setInteractive(true)}
         onMouseLeave={() => setInteractive(false)}
         onContextMenu={(e) => {
@@ -105,6 +105,7 @@ export const DesktopMountShell: React.FC = () => {
           setMenuOpen((v) => !v);
         }}
       >
+        <div className="flex items-center gap-2">
         <button
           type="button"
           data-testid="desktop-mount-avatar-btn"
@@ -148,11 +149,12 @@ export const DesktopMountShell: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
 
         {menuOpen && (
           <div
             data-testid="desktop-mount-menu"
-            className="absolute left-full top-0 ml-2 w-40 rounded-xl bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] shadow-xl p-1.5 space-y-0.5 text-[12px]"
+            className="w-44 rounded-xl bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] shadow-xl p-1.5 space-y-0.5 text-[12px]"
           >
             <button
               type="button"
