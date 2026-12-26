@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Download,
@@ -10,9 +11,12 @@ import {
   Loader2,
   Lock,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
+  Plug,
   RefreshCw,
   Share2,
+  Trash2,
   X,
 } from 'lucide-react';
 import { bi } from '@/lib/i18n';
@@ -40,6 +44,19 @@ interface LoadedCanvasState {
   version: number;
   publicUrl: string | null;
   appUrl: string | null;
+  requiredConnectors: string[];
+}
+
+interface CanvasAnnotationItem {
+  id: string;
+  canvasId: string;
+  userId: string;
+  xPct: number;
+  yPct: number;
+  selector: string;
+  comment: string;
+  status: 'open' | 'resolved';
+  createdAtMs: number;
 }
 
 function resolveFullUrl(raw: string, gatewayUrl?: string | null): string {
@@ -81,6 +98,7 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
     version: 1,
     publicUrl: null,
     appUrl: initialUrl || null,
+    requiredConnectors: [],
   }));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,7 +106,14 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
   const [shareOpen, setShareOpen] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [missingConnectors, setMissingConnectors] = useState<string[]>([]);
+  const [annotateMode, setAnnotateMode] = useState(false);
+  const [annotations, setAnnotations] = useState<CanvasAnnotationItem[]>([]);
+  const [draftPin, setDraftPin] = useState<{ xPct: number; yPct: number } | null>(null);
+  const [draftComment, setDraftComment] = useState('');
+  const [annBusy, setAnnBusy] = useState(false);
   const shareRef = useRef<HTMLDivElement>(null);
+  const openConnectors = useUiStore((s) => s.openConnectors);
 
   const canManageCanvas = /^(?:[0-9a-f-]{36}|cnv-[A-Za-z0-9-]+)$/i.test(canvasId);
 
@@ -112,6 +137,9 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
       if (!html && typeof api.getCanvasFrameHtml === 'function') {
         html = await api.getCanvasFrameHtml(canvasId).catch(() => '');
       }
+      const requiredConnectors = Array.isArray(row.requiredConnectors)
+        ? row.requiredConnectors.map((x) => String(x).toLowerCase()).filter(Boolean)
+        : [];
       setMeta({
         id: String(row.id || canvasId),
         title: String(row.title || initialTitle || 'Interactive Canvas'),
@@ -123,7 +151,33 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
           typeof row.appUrl === 'string' && row.appUrl
             ? row.appUrl
             : initialUrl || `/canvas/app/${encodeURIComponent(canvasId)}`,
+        requiredConnectors,
       });
+      if (requiredConnectors.length > 0 && typeof api.listConnectors === 'function') {
+        void api
+          .listConnectors()
+          .then((conns) => {
+            const list = Array.isArray(conns) ? (conns as Array<Record<string, unknown>>) : [];
+            const connected = new Set<string>();
+            for (const c of list) {
+              const st = String(c.status ?? '').toLowerCase();
+              const isOk = c.enabled !== false && st !== 'error' && st !== 'expired' && st !== 'needs_reconnect';
+              if (!isOk) continue;
+              if (typeof c.catalogId === 'string') connected.add(c.catalogId.toLowerCase());
+              if (typeof c.id === 'string') connected.add(c.id.toLowerCase());
+            }
+            setMissingConnectors(requiredConnectors.filter((id) => !connected.has(id)));
+          })
+          .catch(() => setMissingConnectors(requiredConnectors));
+      } else {
+        setMissingConnectors([]);
+      }
+      if (typeof api.listCanvasAnnotations === 'function') {
+        void api
+          .listCanvasAnnotations(canvasId)
+          .then((anns) => setAnnotations(anns))
+          .catch(() => setAnnotations([]));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : bi('画布加载失败', 'Failed to load canvas', lang));
     } finally {
@@ -145,7 +199,13 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
       version: 1,
       publicUrl: null,
       appUrl: initialUrl || null,
+      requiredConnectors: [],
     });
+    setMissingConnectors([]);
+    setAnnotations([]);
+    setAnnotateMode(false);
+    setDraftPin(null);
+    setDraftComment('');
     void loadCanvas();
   }, [open, canvasId, initialTitle, initialHtml, initialUrl, loadCanvas]);
 
@@ -412,6 +472,32 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
               </div>
             )}
 
+            {canManageCanvas && (
+              <button
+                type="button"
+                data-testid="canvas-annotate-toggle-btn"
+                aria-pressed={annotateMode}
+                onClick={() => {
+                  setAnnotateMode((v) => !v);
+                  setDraftPin(null);
+                  setDraftComment('');
+                }}
+                className={`h-8 px-2.5 rounded-full border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition ${
+                  annotateMode
+                    ? 'bg-[var(--rok-blue-accent)]/12 border-[var(--rok-blue-accent)] text-[var(--rok-blue-accent)]'
+                    : 'border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)]'
+                }`}
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>{bi('批注', 'Annotate', lang)}</span>
+                {annotations.filter((a) => a.status === 'open').length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-[var(--rok-blue-accent)] text-white text-[10px] font-semibold">
+                    {annotations.filter((a) => a.status === 'open').length}
+                  </span>
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="canvas-reload-btn"
@@ -461,8 +547,40 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
           </div>
         </header>
 
+        {/* Missing connector inline banner */}
+        {missingConnectors.length > 0 && (
+          <div
+            data-testid="canvas-missing-connector-banner"
+            className="px-4 py-2 bg-amber-500/12 border-b border-amber-500/30 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-3 text-[12px] shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {bi(
+                  `此画布需要以下连接器才能正常获取实时数据：${missingConnectors.join('、')}`,
+                  `This canvas requires disconnected connector(s): ${missingConnectors.join(', ')}`,
+                  lang,
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="canvas-connect-missing-btn"
+              onClick={() => {
+                onClose();
+                openConnectors('catalog');
+              }}
+              className="h-7 px-3 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition"
+            >
+              <Plug className="w-3 h-3" />
+              <span>{bi('去连接', 'Connect', lang)}</span>
+            </button>
+          </div>
+        )}
+
         {/* Full-height sandboxed Canvas Stage */}
-        <div className="flex-1 min-h-0 relative bg-white">
+        <div className="flex-1 min-h-0 flex relative bg-white overflow-hidden">
+          <div className="flex-1 min-w-0 relative">
           {loading && !srcDoc && (
             <div className="absolute inset-0 flex items-center justify-center bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)] gap-2 text-sm">
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -515,6 +633,181 @@ export const CanvasViewerModal: React.FC<CanvasViewerModalProps> = ({
               )}
             </div>
           ) : null}
+
+          {/* Annotation pin overlay */}
+          {annotateMode && (
+            <div
+              data-testid="canvas-annotation-overlay"
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest('[data-ann-interactive="true"]')) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+                const yPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+                setDraftPin({ xPct, yPct });
+                setDraftComment('');
+              }}
+              className="absolute inset-0 z-20 cursor-crosshair bg-sky-500/[0.04]"
+            >
+              {annotations.map((ann, idx) => (
+                <div
+                  key={ann.id}
+                  data-ann-interactive="true"
+                  title={ann.comment}
+                  style={{ left: `${ann.xPct}%`, top: `${ann.yPct}%` }}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shadow-md border-2 border-white ${
+                    ann.status === 'resolved'
+                      ? 'bg-emerald-500 text-white opacity-70'
+                      : 'bg-[var(--rok-blue-accent)] text-white'
+                  }`}
+                >
+                  {idx + 1}
+                </div>
+              ))}
+              {draftPin && (
+                <div
+                  data-ann-interactive="true"
+                  style={{
+                    left: `${Math.min(72, Math.max(4, draftPin.xPct))}%`,
+                    top: `${Math.min(72, Math.max(4, draftPin.yPct))}%`,
+                  }}
+                  className="absolute z-30 w-64 p-2.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border)] shadow-xl space-y-2 cursor-default"
+                >
+                  <div className="text-[11px] font-medium text-[var(--rok-text-muted)]">
+                    {bi('添加批注', 'Add annotation', lang)} ({draftPin.xPct.toFixed(0)}%, {draftPin.yPct.toFixed(0)}%)
+                  </div>
+                  <textarea
+                    rows={2}
+                    autoFocus
+                    data-testid="canvas-annotation-input"
+                    value={draftComment}
+                    onChange={(e) => setDraftComment(e.target.value)}
+                    placeholder={bi('描述要修改的内容…', 'Describe what to change…', lang)}
+                    className="w-full p-2 rounded-lg bg-[var(--rok-bg-surface-2)] text-[12px] text-[var(--rok-text-primary)] outline-none"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftPin(null);
+                        setDraftComment('');
+                      }}
+                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[11px] cursor-pointer"
+                    >
+                      {bi('取消', 'Cancel', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="canvas-annotation-save-btn"
+                      disabled={annBusy || !draftComment.trim()}
+                      onClick={() => {
+                        if (!draftPin || !draftComment.trim()) return;
+                        setAnnBusy(true);
+                        void api
+                          .createCanvasAnnotation(meta.id, {
+                            xPct: draftPin.xPct,
+                            yPct: draftPin.yPct,
+                            comment: draftComment.trim(),
+                            sendToBot: false,
+                          })
+                          .then((res) => {
+                            if (res?.annotation) setAnnotations((prev) => [...prev, res.annotation]);
+                            setDraftPin(null);
+                            setDraftComment('');
+                          })
+                          .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
+                          .finally(() => setAnnBusy(false));
+                      }}
+                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11px] font-medium cursor-pointer disabled:opacity-40"
+                    >
+                      {bi('保存', 'Save', lang)}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="canvas-annotation-send-btn"
+                      disabled={annBusy || !draftComment.trim()}
+                      onClick={() => {
+                        if (!draftPin || !draftComment.trim()) return;
+                        setAnnBusy(true);
+                        void api
+                          .createCanvasAnnotation(meta.id, {
+                            xPct: draftPin.xPct,
+                            yPct: draftPin.yPct,
+                            comment: draftComment.trim(),
+                            sendToBot: true,
+                          })
+                          .then((res) => {
+                            if (res?.annotation) setAnnotations((prev) => [...prev, res.annotation]);
+                            setDraftPin(null);
+                            setDraftComment('');
+                            pushToast(bi('已发送批注给 Bot 修改', 'Feedback sent to Bot', lang), 'success');
+                          })
+                          .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
+                          .finally(() => setAnnBusy(false));
+                      }}
+                      className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                    >
+                      {bi('发给 Bot', 'Send to Bot', lang)}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          </div>
+
+          {annotateMode && annotations.length > 0 && (
+            <aside
+              data-testid="canvas-annotations-panel"
+              className="w-64 shrink-0 border-l border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-y-auto p-3 space-y-2"
+            >
+              <div className="text-[12px] font-semibold text-[var(--rok-text-primary)]">
+                {bi(`批注列表 (${annotations.length})`, `Annotations (${annotations.length})`, lang)}
+              </div>
+              {annotations.map((ann, idx) => (
+                <div
+                  key={ann.id}
+                  className="p-2.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/70 border border-[var(--rok-border-subtle)] space-y-1.5 text-[12px]"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="font-semibold text-[var(--rok-text-primary)]">#{idx + 1}</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = ann.status === 'resolved' ? 'open' : 'resolved';
+                          void api
+                            .updateCanvasAnnotationStatus(meta.id, ann.id, next)
+                            .then((res) => {
+                              if (res?.annotation) {
+                                setAnnotations((prev) => prev.map((a) => (a.id === ann.id ? res.annotation : a)));
+                              }
+                            })
+                            .catch(() => undefined);
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-[var(--rok-bg-card)] text-[10.5px] text-[var(--rok-text-secondary)] cursor-pointer"
+                      >
+                        {ann.status === 'resolved' ? bi('已解决', 'Resolved', lang) : bi('标为解决', 'Resolve', lang)}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={bi('删除批注', 'Delete annotation', lang)}
+                        onClick={() => {
+                          void api
+                            .deleteCanvasAnnotation(meta.id, ann.id)
+                            .then(() => setAnnotations((prev) => prev.filter((a) => a.id !== ann.id)))
+                            .catch(() => undefined);
+                        }}
+                        className="w-5 h-5 rounded hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-muted)] flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="m-0 text-[var(--rok-text-secondary)] whitespace-pre-wrap">{ann.comment}</p>
+                </div>
+              ))}
+            </aside>
+          )}
         </div>
       </div>
     </div>

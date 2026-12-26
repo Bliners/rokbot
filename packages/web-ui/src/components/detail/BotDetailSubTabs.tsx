@@ -140,10 +140,16 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [prompt, setPrompt] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const [webhookCred, setWebhookCred] = useState<AutomationWebhookCredentialResponse | null>(null);
+  const [webhookCred, setWebhookCred] = useState<(AutomationWebhookCredentialResponse & { targetUrl?: string; headers?: Record<string, string> }) | null>(null);
   const [credLoading, setCredLoading] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
   const [showHeader, setShowHeader] = useState(false);
+  const [webhookTargetUrl, setWebhookTargetUrl] = useState('');
+  const [webhookHeaderRows, setWebhookHeaderRows] = useState<Array<{ id: string; key: string; value: string }>>([]);
+  const [webhookSaving, setWebhookSaving] = useState(false);
+  const [webhookRotating, setWebhookRotating] = useState(false);
+  const [needsReconnectConnectors, setNeedsReconnectConnectors] = useState<Array<{ id: string; name: string; status: string }>>([]);
+  const openConnectors = useUiStore((s) => s.openConnectors);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -197,6 +203,25 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setTestStatus(null);
     setDeleteConfirmOpen(false);
     load();
+    if (typeof api.listConnectors === 'function') {
+      void api
+        .listConnectors()
+        .then((list) => {
+          const items = Array.isArray(list) ? (list as Array<Record<string, unknown>>) : [];
+          const bad = items
+            .filter((c) => {
+              const st = String(c.status ?? '').toLowerCase();
+              return st === 'needs_reconnect' || st === 'expired' || st === 'error';
+            })
+            .map((c) => ({
+              id: String(c.id ?? ''),
+              name: String(c.name ?? c.catalogId ?? c.id ?? ''),
+              status: String(c.status ?? ''),
+            }));
+          setNeedsReconnectConnectors(bad);
+        })
+        .catch(() => setNeedsReconnectConnectors([]));
+    }
   }, [agentId, load]);
 
   useEffect(() => {
@@ -262,6 +287,8 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setShowSecret(false);
     setShowHeader(false);
     setWebhookCred(null);
+    setWebhookTargetUrl('');
+    setWebhookHeaderRows([]);
     setWebhookTestDelivery(null);
     setWebhookTestStatus(null);
     setWebhookTestError(null);
@@ -280,6 +307,9 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       .then((cred) => {
         if (!cancelled) {
           setWebhookCred(cred);
+          setWebhookTargetUrl(typeof cred?.targetUrl === 'string' ? cred.targetUrl : '');
+          const hdrs = cred?.headers && typeof cred.headers === 'object' ? Object.entries(cred.headers) : [];
+          setWebhookHeaderRows(hdrs.map(([key, value], idx) => ({ id: `hdr-${idx}-${key}`, key, value: String(value ?? '') })));
           const wid = cred?.webhookId || selectedRoutine.webhook?.id;
           if (wid && typeof api.getWebhookLogs === 'function') {
             void api
@@ -818,6 +848,134 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                         )}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      data-testid="routine-webhook-rotate-secret"
+                      disabled={webhookRotating}
+                      onClick={() => {
+                        setWebhookRotating(true);
+                        void api
+                          .updateAutomationWebhook(selectedRoutine.id, { rotateSecret: true })
+                          .then((next) => {
+                            setWebhookCred(next);
+                            setShowSecret(true);
+                            pushToast(bi('Webhook 密钥已轮换', 'Webhook secret rotated', lang), 'success');
+                          })
+                          .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
+                          .finally(() => setWebhookRotating(false));
+                      }}
+                      title={bi('轮换密钥', 'Rotate secret', lang)}
+                      className="h-6 px-1.5 rounded-md hover:bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] inline-flex items-center gap-1 text-[11px] shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${webhookRotating ? 'animate-spin' : ''}`} />
+                      <span>{bi('轮换', 'Rotate', lang)}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 出站回调地址与自定义请求头 */}
+                <div className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+                      {bi('回调目标 URL（可选）', 'Outbound Target URL (optional)', lang)}
+                    </label>
+                    <input
+                      type="url"
+                      data-testid="routine-webhook-target-url"
+                      value={webhookTargetUrl}
+                      onChange={(e) => setWebhookTargetUrl(e.target.value)}
+                      placeholder="https://example.com/hook"
+                      className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 text-[11.5px] font-mono text-[var(--rok-text-primary)] outline-none"
+                    />
+                  </div>
+
+                  <div data-testid="routine-webhook-headers-editor" className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+                        {bi('自定义请求头', 'Custom Headers', lang)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="routine-webhook-add-header"
+                        disabled={webhookHeaderRows.length >= 20}
+                        onClick={() =>
+                          setWebhookHeaderRows((prev) => [
+                            ...prev,
+                            { id: `hdr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, key: '', value: '' },
+                          ])
+                        }
+                        className="h-6 px-2 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{bi('添加请求头', 'Add Header', lang)}</span>
+                      </button>
+                    </div>
+                    {webhookHeaderRows.map((row) => (
+                      <div key={row.id} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={row.key}
+                          onChange={(e) =>
+                            setWebhookHeaderRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, key: e.target.value } : r)),
+                            )
+                          }
+                          placeholder="X-Custom-Header"
+                          className="w-[42%] h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)]/70 text-[11px] font-mono outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={row.value}
+                          onChange={(e) =>
+                            setWebhookHeaderRows((prev) =>
+                              prev.map((r) => (r.id === row.id ? { ...r, value: e.target.value } : r)),
+                            )
+                          }
+                          placeholder="value"
+                          className="flex-1 min-w-0 h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)]/70 text-[11px] font-mono outline-none"
+                        />
+                        <button
+                          type="button"
+                          aria-label={bi('删除请求头', 'Remove header', lang)}
+                          onClick={() => setWebhookHeaderRows((prev) => prev.filter((r) => r.id !== row.id))}
+                          className="w-6 h-6 rounded hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="routine-webhook-save-config"
+                      disabled={webhookSaving}
+                      onClick={() => {
+                        const headers: Record<string, string> = {};
+                        for (const r of webhookHeaderRows) {
+                          const k = r.key.trim();
+                          if (k) headers[k] = r.value;
+                        }
+                        setWebhookSaving(true);
+                        void api
+                          .updateAutomationWebhook(selectedRoutine.id, {
+                            targetUrl: webhookTargetUrl.trim(),
+                            headers,
+                          })
+                          .then((next) => {
+                            setWebhookCred(next);
+                            setWebhookTargetUrl(typeof next?.targetUrl === 'string' ? next.targetUrl : '');
+                            pushToast(bi('Webhook 配置已保存', 'Webhook config saved', lang), 'success');
+                          })
+                          .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
+                          .finally(() => setWebhookSaving(false));
+                      }}
+                      className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3 h-3" />
+                      <span>{webhookSaving ? bi('保存中…', 'Saving…', lang) : bi('保存配置', 'Save Config', lang)}</span>
+                    </button>
                   </div>
                 </div>
 
@@ -1239,6 +1397,28 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
           <span>{bi('新建', 'New', lang)}</span>
         </button>
       </div>
+
+      {needsReconnectConnectors.length > 0 && (
+        <div
+          data-testid="routine-connectors-reconnect-badge"
+          className="px-3 py-2 rounded-[12px] bg-amber-500/12 border border-amber-500/30 text-amber-800 dark:text-amber-200 flex items-center justify-between gap-2 text-[11.5px]"
+        >
+          <span className="truncate">
+            {bi(
+              `连接器待重新授权：${needsReconnectConnectors.map((c) => c.name).join('、')}`,
+              `Connector needs reconnect: ${needsReconnectConnectors.map((c) => c.name).join(', ')}`,
+              lang,
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => openConnectors('accounts')}
+            className="h-6 px-2.5 rounded-full bg-amber-600 text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+          >
+            {bi('重连', 'Reconnect', lang)}
+          </button>
+        </div>
+      )}
 
       {formMode !== 'closed' && renderForm()}
 

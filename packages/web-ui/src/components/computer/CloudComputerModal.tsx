@@ -168,6 +168,9 @@ export const CloudComputerModal: React.FC = () => {
   const closeComputerModal = useUiStore((s) => s.closeComputerModal);
   const pushToast = useUiStore((s) => s.pushToast);
   const bumpForeverBoxRevision = useUiStore((s) => s.bumpForeverBoxRevision);
+  const vncExitShortcut = useUiStore((s) => s.vncExitShortcut);
+  const setVncExitShortcut = useUiStore((s) => s.setVncExitShortcut);
+  const setVncThumbnail = useUiStore((s) => s.setVncThumbnail);
 
   const agentId = computerModal?.agentId ?? '';
   const boxRevision = useUiStore((s) => (agentId ? (s.foreverBoxRevisionByAgent[agentId] ?? 0) : 0));
@@ -349,6 +352,7 @@ export const CloudComputerModal: React.FC = () => {
   }, [clearWatchHintTimer]);
 
   const handleMinimize = useCallback(() => {
+    postVncCmd({ rokbotVncCmd: 'captureThumbnail' });
     clearWatchHintTimer();
     if (focusProbeTimerRef.current) {
       clearTimeout(focusProbeTimerRef.current);
@@ -356,7 +360,7 @@ export const CloudComputerModal: React.FC = () => {
     }
     closeComputerModal();
     focusComposerInput();
-  }, [clearWatchHintTimer, closeComputerModal]);
+  }, [clearWatchHintTimer, closeComputerModal, postVncCmd]);
 
   const loadStatus = useCallback(
     async (ensureIfStopped = false) => {
@@ -549,6 +553,7 @@ export const CloudComputerModal: React.FC = () => {
         postVncCmd({ rokbotVncCmd: 'setViewOnly', value: !wantInteractive });
         postVncCmd({ rokbotVncCmd: 'setResizeMode', mode: 'scale' });
         postVncCmd({ rokbotVncCmd: 'setPointerMode', mode: pointerModeRef.current });
+        postVncCmd({ rokbotVncCmd: 'setExitShortcut', shortcut: vncExitShortcut });
         if (wantInteractive) {
           focusRemoteCanvas();
         }
@@ -556,6 +561,37 @@ export const CloudComputerModal: React.FC = () => {
 
       if (data.event === 'watchClick') {
         triggerWatchHalo();
+        return;
+      }
+
+      if (data.event === 'exitShortcut') {
+        viewOnlyResyncCountRef.current = 0;
+        interactiveRef.current = false;
+        setInteractive(false);
+        initialViewOnlyRef.current = true;
+        postVncCmd({ rokbotVncCmd: 'setViewOnly', value: true });
+        pushToast(bi(`已通过 ${vncExitShortcut} 退出控制模式`, `Exited control mode (${vncExitShortcut})`, lang), 'info');
+        return;
+      }
+
+      if (data.event === 'thumbnail' && typeof data.dataUrl === 'string' && data.dataUrl.startsWith('data:image/')) {
+        if (agentId) setVncThumbnail(agentId, data.dataUrl);
+        return;
+      }
+
+      if (data.event === 'hostKeyEvent' && typeof data.key === 'string') {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: data.key,
+            code: typeof data.code === 'string' ? data.code : '',
+            ctrlKey: Boolean(data.ctrlKey),
+            metaKey: Boolean(data.metaKey),
+            shiftKey: Boolean(data.shiftKey),
+            altKey: Boolean(data.altKey),
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
         return;
       }
 
@@ -670,7 +706,18 @@ export const CloudComputerModal: React.FC = () => {
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [computerModal, triggerWatchHalo, pushToast, lang, focusRemoteCanvas, postVncCmd]);
+  }, [computerModal, triggerWatchHalo, pushToast, lang, focusRemoteCanvas, postVncCmd, vncExitShortcut, agentId, setVncThumbnail]);
+
+  // Keep VNC exit shortcut synced & capture periodic live thumbnails for BotScreenPreviewCard
+  useEffect(() => {
+    if (!computerModal || vncPhase !== 'connected') return;
+    postVncCmd({ rokbotVncCmd: 'setExitShortcut', shortcut: vncExitShortcut });
+    postVncCmd({ rokbotVncCmd: 'captureThumbnail' });
+    const timer = window.setInterval(() => {
+      postVncCmd({ rokbotVncCmd: 'captureThumbnail' });
+    }, 8_000);
+    return () => window.clearInterval(timer);
+  }, [computerModal, vncPhase, vncExitShortcut, postVncCmd]);
 
   // Always-on automatic bidirectional clipboard sync on connect, focus, visibility, pointer, and paste
   useEffect(() => {
@@ -2160,6 +2207,37 @@ export const CloudComputerModal: React.FC = () => {
                     lang,
                   )}
                 </p>
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">
+                    {bi('退出控制模式快捷键', 'Exit-Control Shortcut', lang)}
+                  </span>
+                  <span data-testid="computer-exit-shortcut-hint" className="text-[11px] font-mono text-sky-300">
+                    {vncExitShortcut}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {['Ctrl+Shift+Escape', 'Alt+Shift+Escape', 'Ctrl+Alt+Q'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      data-testid={`computer-exit-preset-${preset.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                      onClick={() => {
+                        setVncExitShortcut(preset);
+                        postVncCmd({ rokbotVncCmd: 'setExitShortcut', shortcut: preset });
+                      }}
+                      className={`h-6 px-2.5 rounded-full text-[11px] font-mono border cursor-pointer transition ${
+                        vncExitShortcut === preset
+                          ? 'bg-sky-500 text-white border-sky-400'
+                          : 'bg-[#141414] text-white/80 border-white/15 hover:bg-white/10'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>

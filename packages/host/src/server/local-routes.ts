@@ -80,6 +80,61 @@ import {
   type AttachmentService,
 } from './attachments.js';
 import { compileCanvasTsx } from './canvas-compiler.js';
+
+const KNOWN_CONNECTOR_IDS = new Set([
+  'gmail',
+  'google-calendar',
+  'google-drive',
+  'slack',
+  'notion',
+  'github',
+  'gitlab',
+  'linear',
+  'jira',
+  'figma',
+  'stripe',
+  'discord',
+  'airtable',
+  'asana',
+  'trello',
+  'hubspot',
+  'salesforce',
+  'shopify',
+  'zendesk',
+  'dropbox',
+  'x',
+  'telegram',
+  'feishu',
+  'dingtalk',
+]);
+
+export function detectCanvasRequiredConnectors(
+  sourceTsx?: string | null,
+  html?: string | null,
+): string[] {
+  const combined = `${sourceTsx ?? ''}\n${html ?? ''}`;
+  if (!combined.trim()) return [];
+  const found = new Set<string>();
+  const addId = (raw: string) => {
+    const clean = raw.trim().toLowerCase().replace(/^['"]|['"]$/g, '');
+    if (KNOWN_CONNECTOR_IDS.has(clean)) found.add(clean);
+  };
+  for (const m of combined.matchAll(/data-(?:rokbot-)?connector=["']([a-z0-9_-]+)["']/gi)) {
+    if (m[1]) addId(m[1]);
+  }
+  for (const m of combined.matchAll(/requiredConnectors\s*[:=]\s*\[([^\]]+)\]/gi)) {
+    if (m[1]) {
+      for (const item of m[1].split(',')) addId(item);
+    }
+  }
+  for (const m of combined.matchAll(/useConnector\(\s*["']([a-z0-9_-]+)["']/gi)) {
+    if (m[1]) addId(m[1]);
+  }
+  for (const m of combined.matchAll(/\/local\/connectors\/([a-z0-9_-]+)/gi)) {
+    if (m[1]) addId(m[1]);
+  }
+  return Array.from(found);
+}
 import { generateMediaImage, getVoiceOptions, transcribeAudio } from './external-services.js';
 import { handleFederationLocalRoutes } from './federation.js';
 import type { LinkPreviewService } from './link-preview.js';
@@ -1732,16 +1787,20 @@ export async function handleLocalRoute(
     const id = String(r.id);
     const publicToken = r.public_token ? String(r.public_token) : null;
     const visibility = String(r.visibility);
+    const srcTsx = typeof r.source_tsx === 'string' ? r.source_tsx : null;
+    const htmlStr = typeof r.html === 'string' ? r.html : '';
+    const requiredConnectors = detectCanvasRequiredConnectors(srcTsx, htmlStr);
     return {
       id,
       agentId: String(r.agent_id),
       title: String(r.title),
-      html: String(r.html),
+      html: htmlStr,
       visibility,
       publicToken,
       version: Number(r.version ?? 1),
       publishedAtMs: r.published_at_ms !== null && r.published_at_ms !== undefined ? Number(r.published_at_ms) : null,
-      hasSourceTsx: Boolean(r.source_tsx),
+      hasSourceTsx: Boolean(srcTsx),
+      requiredConnectors,
       appUrl: `${origin}/canvas/app/${encodeURIComponent(id)}`,
       publicUrl: visibility === 'public' && publicToken ? `${origin}/canvas/${publicToken}` : null,
       createdAtMs: Number(r.created_at_ms),
@@ -1812,6 +1871,72 @@ export async function handleLocalRoute(
     );
     sendJson(res, 201, { ok: true, canvas: mapCanvasRow(created) });
     return true;
+  }
+
+  const canvasAnnMatch = /^\/local\/canvases\/([^/]+)\/annotations(?:\/([^/]+))?$/.exec(pathname);
+  if (canvasAnnMatch) {
+    const canvasId = decodeURIComponent(canvasAnnMatch[1]!);
+    const annId = canvasAnnMatch[2] ? decodeURIComponent(canvasAnnMatch[2]) : '';
+    const row = deps.db.db.prepare('SELECT * FROM canvases WHERE id = ?').get(canvasId) as Record<string, unknown> | undefined;
+    if (!row) throw notFound('canvas not found');
+    const targetAgentId = String(row.agent_id);
+    deps.auth.assertAgentAccess(auth, targetAgentId);
+
+    if (!annId && method === 'GET') {
+      sendJson(res, 200, { ok: true, annotations: deps.db.listCanvasAnnotations(canvasId) });
+      return true;
+    }
+    if (!annId && method === 'POST') {
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const xPct = Number(body.xPct);
+      const yPct = Number(body.yPct);
+      if (!Number.isFinite(xPct) || xPct < 0 || xPct > 100 || !Number.isFinite(yPct) || yPct < 0 || yPct > 100) {
+        throw badRequest('xPct and yPct must be numbers between 0 and 100');
+      }
+      const comment = typeof body.comment === 'string' ? body.comment.trim() : '';
+      if (!comment || comment.length > 2000) {
+        throw badRequest('comment must be 1 to 2000 characters');
+      }
+      const selector = typeof body.selector === 'string' ? body.selector.trim().slice(0, 240) : '';
+      const annotation = deps.db.createCanvasAnnotation({
+        canvasId,
+        userId: auth.user.id,
+        xPct,
+        yPct,
+        selector,
+        comment,
+      });
+      const sendToBot = body.sendToBot === true;
+      if (sendToBot) {
+        const title = String(row.title ?? 'Canvas');
+        const locPart = selector ? `selector "${selector}"` : `position (${xPct.toFixed(1)}%, ${yPct.toFixed(1)}%)`;
+        const prompt = `[Canvas Feedback] Canvas "${title}" (${canvasId}) at ${locPart}:\n${comment}\n\nPlease update the canvas accordingly.`;
+        deps.kernel.sendPrompt({
+          agentId: targetAgentId,
+          userId: auth.user.id,
+          clientNonce: uuid(),
+          prompt,
+          recordHabit: false,
+        });
+      }
+      sendJson(res, 201, { ok: true, annotation, sentToBot: sendToBot });
+      return true;
+    }
+    if (annId && (method === 'PATCH' || method === 'PUT')) {
+      const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+      const status = body.status === 'resolved' ? 'resolved' : body.status === 'open' ? 'open' : null;
+      if (!status) throw badRequest('status must be open or resolved');
+      const updated = deps.db.updateCanvasAnnotationStatus(canvasId, annId, status);
+      if (!updated) throw notFound('annotation not found');
+      sendJson(res, 200, { ok: true, annotation: updated });
+      return true;
+    }
+    if (annId && method === 'DELETE') {
+      const deleted = deps.db.deleteCanvasAnnotation(canvasId, annId);
+      if (!deleted) throw notFound('annotation not found');
+      sendJson(res, 200, { ok: true, id: annId });
+      return true;
+    }
   }
 
   const canvasMatch = /^\/local\/canvases\/([^/]+)(\/visibility|\/link)?$/.exec(pathname);
@@ -4084,6 +4209,19 @@ export async function handleLocalRoute(
       const cred = deps.scheduler.getWebhookCredential(row.agent_id, autoId);
       if (!cred) throw notFound(`webhook not found for automation: ${autoId}`);
       sendJson(res, 200, { ok: true, ...cred });
+      return true;
+    }
+    if (sub === '/webhook' && (method === 'PATCH' || method === 'PUT')) {
+      const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      const updated = deps.scheduler.updateWebhookConfig(row.agent_id, autoId, {
+        ...(typeof body.targetUrl === 'string' ? { targetUrl: body.targetUrl } : {}),
+        ...(body.headers !== undefined && typeof body.headers === 'object' && body.headers !== null && !Array.isArray(body.headers)
+          ? { headers: body.headers as Record<string, string> }
+          : {}),
+        ...(body.rotateSecret === true ? { rotateSecret: true } : {}),
+      });
+      if (!updated) throw notFound(`webhook not found for automation: ${autoId}`);
+      sendJson(res, 200, { ok: true, ...updated });
       return true;
     }
     if (!sub && (method === 'PUT' || method === 'PATCH')) {

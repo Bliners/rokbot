@@ -40,6 +40,7 @@ import { isPluginEnabledInRuntime, usePluginRuntime } from '@/components/plugins
 import {
   getDesktopBridge,
   openHostAdminUrl,
+  type DesktopSpotlightPrefs,
   type DesktopTailcatStatus,
   type DesktopUpdateInfo,
   type DesktopUpdatePreferences,
@@ -53,6 +54,7 @@ import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
 import { VaultSecretsPanel } from './VaultSecretsPanel';
 import { ChangelogList } from './ChangelogModal';
+import { DEFAULT_SPOTLIGHT_SHORTCUT, ShortcutRecorder } from './ShortcutRecorder';
 
 export const AutoReviewSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -1171,6 +1173,8 @@ export const ComputersSettingsPanel: React.FC = () => {
   const [otherExpanded, setOtherExpanded] = useState(true);
   const [codexInfo, setCodexInfo] = useState<{ available: boolean; path?: string; version?: string } | null>(null);
   const [desktopLocalPerm, setDesktopLocalPerm] = useState<LocalToolPermission | null>(null);
+  const [spotlightPrefs, setSpotlightPrefs] = useState<DesktopSpotlightPrefs | null>(null);
+  const [spotlightBusy, setSpotlightBusy] = useState(false);
 
   const loadComputers = () => {
     setRefreshing(true);
@@ -1227,6 +1231,9 @@ export const ComputersSettingsPanel: React.FC = () => {
     const bridge = getDesktopBridge();
     if (bridge) {
       void bridge.codex.status().then(setCodexInfo).catch(() => undefined);
+      if (bridge.spotlight?.getPrefs) {
+        void bridge.spotlight.getPrefs().then(setSpotlightPrefs).catch(() => undefined);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agyRemoteEnabled]);
@@ -1347,6 +1354,76 @@ export const ComputersSettingsPanel: React.FC = () => {
               className="h-8 px-3 bg-[var(--rok-bg-card)] shrink-0"
             />
           </div>
+
+          {getDesktopBridge()?.spotlight && spotlightPrefs && (
+            <div data-testid="spotlight-shortcut-card" className="px-4 py-3 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-medium text-[var(--rok-text-primary)]">
+                    {bi('Spotlight 全局快捷键', 'Spotlight Global Shortcut', lang)}
+                  </div>
+                  <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                    {spotlightPrefs.waylandPortalStatus === 'available'
+                      ? bi('已通过 Wayland GlobalShortcuts Portal 注册', 'Registered via Wayland GlobalShortcuts Portal', lang)
+                      : spotlightPrefs.waylandPortalStatus === 'unavailable'
+                        ? bi('当前 Wayland 会话暂不支持 Portal，已回退到桌面默认注册', 'Wayland portal unavailable; using desktop fallback', lang)
+                        : bi('从任意应用快速唤出 Spotlight 对话框', 'Summon Spotlight quickly from any app', lang)}
+                  </div>
+                </div>
+                <ShortcutRecorder
+                  testId="spotlight-shortcut-recorder"
+                  value={spotlightPrefs.shortcut}
+                  defaultValue={DEFAULT_SPOTLIGHT_SHORTCUT}
+                  disabled={spotlightBusy}
+                  lang={lang}
+                  onChange={(shortcut) => {
+                    const sp = getDesktopBridge()?.spotlight;
+                    if (!sp) return;
+                    setSpotlightBusy(true);
+                    void sp
+                      .setPrefs({ shortcut })
+                      .then((next) => {
+                        setSpotlightPrefs(next);
+                        if (next.error) {
+                          pushToast(next.error, 'warning');
+                        } else {
+                          pushToast(bi(`快捷键已更新为 ${next.shortcut}`, `Shortcut updated to ${next.shortcut}`, lang), 'success');
+                        }
+                      })
+                      .catch((err) => {
+                        pushToast(err instanceof Error ? err.message : String(err), 'danger');
+                      })
+                      .finally(() => setSpotlightBusy(false));
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-medium text-[var(--rok-text-primary)]">
+                    {bi('Spotlight 跟随光标弹出', 'Open Spotlight near cursor', lang)}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--rok-text-muted)]">
+                    {bi('多屏环境下优先在鼠标所在屏幕唤出', 'Open on the display containing the mouse cursor', lang)}
+                  </div>
+                </div>
+                <RokBotSwitch
+                  testId="spotlight-cursor-follow-switch"
+                  checked={spotlightPrefs.cursorFollow}
+                  disabled={spotlightBusy}
+                  onChange={(cursorFollow) => {
+                    const sp = getDesktopBridge()?.spotlight;
+                    if (!sp) return;
+                    setSpotlightBusy(true);
+                    void sp
+                      .setPrefs({ cursorFollow })
+                      .then((next) => setSpotlightPrefs(next))
+                      .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))
+                      .finally(() => setSpotlightBusy(false));
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">

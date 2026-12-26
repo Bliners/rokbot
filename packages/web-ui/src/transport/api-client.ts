@@ -1672,8 +1672,22 @@ export class RokBotApi {
   getAutomationWebhookCredential(
     id: string,
     automationId: string,
-  ): Promise<AutomationWebhookCredentialResponse> {
+  ): Promise<AutomationWebhookCredentialResponse & { targetUrl?: string; headers?: Record<string, string> }> {
     return this.transport.rpc('getAutomationWebhookCredential', { id, automationId });
+  }
+
+  async updateAutomationWebhook(
+    automationId: string,
+    patch: { targetUrl?: string; headers?: Record<string, string>; rotateSecret?: boolean },
+  ): Promise<AutomationWebhookCredentialResponse & { ok?: boolean; targetUrl?: string; headers?: Record<string, string> }> {
+    const r = await this.transport.request<
+      AutomationWebhookCredentialResponse & { ok?: boolean; targetUrl?: string; headers?: Record<string, string> }
+    >({
+      method: 'PATCH',
+      path: `/local/automations/${encodeURIComponent(automationId)}/webhook`,
+      body: patch,
+    });
+    return r.data;
   }
 
   deleteAgentAutomation(id: string, automationId: string): Promise<null> {
@@ -2461,6 +2475,95 @@ export class RokBotApi {
       body: { visibility },
     });
     return r.data;
+  }
+
+  async listCanvasAnnotations(canvasId: string): Promise<Array<{
+    id: string;
+    canvasId: string;
+    userId: string;
+    xPct: number;
+    yPct: number;
+    selector: string;
+    comment: string;
+    status: 'open' | 'resolved';
+    createdAtMs: number;
+  }>> {
+    const r = await this.transport.request<{
+      annotations?: Array<{
+        id: string;
+        canvasId: string;
+        userId: string;
+        xPct: number;
+        yPct: number;
+        selector: string;
+        comment: string;
+        status: 'open' | 'resolved';
+        createdAtMs: number;
+      }>;
+    }>({
+      method: 'GET',
+      path: `/local/canvases/${encodeURIComponent(canvasId)}/annotations`,
+    });
+    return Array.isArray(r.data?.annotations) ? r.data.annotations : [];
+  }
+
+  async createCanvasAnnotation(
+    canvasId: string,
+    payload: { xPct: number; yPct: number; selector?: string; comment: string; sendToBot?: boolean },
+  ) {
+    const r = await this.transport.request<{
+      ok: boolean;
+      sentToBot?: boolean;
+      annotation: {
+        id: string;
+        canvasId: string;
+        userId: string;
+        xPct: number;
+        yPct: number;
+        selector: string;
+        comment: string;
+        status: 'open' | 'resolved';
+        createdAtMs: number;
+      };
+    }>({
+      method: 'POST',
+      path: `/local/canvases/${encodeURIComponent(canvasId)}/annotations`,
+      body: payload,
+    });
+    return r.data;
+  }
+
+  async updateCanvasAnnotationStatus(
+    canvasId: string,
+    annotationId: string,
+    status: 'open' | 'resolved',
+  ) {
+    const r = await this.transport.request<{
+      ok: boolean;
+      annotation: {
+        id: string;
+        canvasId: string;
+        userId: string;
+        xPct: number;
+        yPct: number;
+        selector: string;
+        comment: string;
+        status: 'open' | 'resolved';
+        createdAtMs: number;
+      };
+    }>({
+      method: 'PATCH',
+      path: `/local/canvases/${encodeURIComponent(canvasId)}/annotations/${encodeURIComponent(annotationId)}`,
+      body: { status },
+    });
+    return r.data;
+  }
+
+  async deleteCanvasAnnotation(canvasId: string, annotationId: string): Promise<void> {
+    await this.transport.request({
+      method: 'DELETE',
+      path: `/local/canvases/${encodeURIComponent(canvasId)}/annotations/${encodeURIComponent(annotationId)}`,
+    });
   }
 
   // Plugins & Connectors
