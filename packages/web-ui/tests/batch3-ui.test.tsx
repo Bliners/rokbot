@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { DEFAULT_SPOTLIGHT_SHORTCUT, ShortcutRecorder } from '../src/components/settings/ShortcutRecorder';
 import { CanvasViewerModal } from '../src/components/canvas/CanvasViewerModal';
 import { PopoutWorkbenchShell } from '../src/components/workspace/PopoutWorkbenchShell';
+import { CanvasFeedbackCard, parseCanvasFeedbackPrompt } from '../src/components/chat/CanvasFeedbackCard';
 import { api } from '../src/transport';
 import { DESKTOP_BRIDGE_VERSION } from '../src/transport/desktop-bridge';
 
@@ -142,5 +143,60 @@ describe('Floating workbench shell (PopoutWorkbenchShell)', () => {
     expect(show).toHaveBeenCalledTimes(1);
 
     delete (window as unknown as { rokbotDesktop?: unknown }).rokbotDesktop;
+  });
+});
+
+describe('CanvasFeedbackCard rich rendering', () => {
+  it('parses coordinate and selector formats and ignores normal messages', () => {
+    const pos = parseCanvasFeedbackPrompt(
+      '[Canvas Feedback] Canvas "Q4 运营看板" (cnv-abc123) at position (44.9%, 34.9%):\n把柱状图改成翡翠绿并补充同比增速\n\nPlease update the canvas accordingly.',
+    );
+    expect(pos).toEqual({
+      title: 'Q4 运营看板',
+      canvasId: 'cnv-abc123',
+      xPct: 44.9,
+      yPct: 34.9,
+      comment: '把柱状图改成翡翠绿并补充同比增速',
+    });
+
+    const sel = parseCanvasFeedbackPrompt(
+      '[Canvas Feedback] Canvas "Landing" (cnv-xyz) at selector "#hero-cta":\nMake button rounded',
+    );
+    expect(sel).toEqual({
+      title: 'Landing',
+      canvasId: 'cnv-xyz',
+      selector: '#hero-cta',
+      comment: 'Make button rounded',
+    });
+
+    expect(parseCanvasFeedbackPrompt('Just a normal message')).toBeNull();
+  });
+
+  it('renders rich spatial card and dispatches rokbot:open-canvas on Open click', () => {
+    const events: Array<CustomEvent> = [];
+    const listener = (e: Event) => events.push(e as CustomEvent);
+    window.addEventListener('rokbot:open-canvas', listener);
+
+    render(
+      <CanvasFeedbackCard
+        feedback={{
+          title: 'Q4 运营看板',
+          canvasId: 'cnv-abc123',
+          xPct: 44.9,
+          yPct: 34.9,
+          comment: '把柱状图改成翡翠绿',
+        }}
+      />,
+    );
+    expect(screen.getByTestId('canvas-feedback-card')).toBeTruthy();
+    expect(screen.getByTestId('canvas-feedback-minimap')).toBeTruthy();
+    expect(screen.getByTestId('canvas-feedback-comment').textContent).toBe('把柱状图改成翡翠绿');
+    expect(screen.getByTestId('canvas-feedback-card').textContent).not.toContain('Please update the canvas accordingly');
+
+    fireEvent.click(screen.getByTestId('canvas-feedback-open-btn'));
+    expect(events).toHaveLength(1);
+    expect(events[0]?.detail).toEqual({ canvasId: 'cnv-abc123', title: 'Q4 运营看板' });
+
+    window.removeEventListener('rokbot:open-canvas', listener);
   });
 });

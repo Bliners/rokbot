@@ -85,6 +85,7 @@ import {
   resolveWidgetOptionValue,
 } from './InteractiveFormCard';
 import { MarkdownContent, splitMarkdownTableSegments } from './MarkdownContent';
+import { CanvasFeedbackCard, parseCanvasFeedbackPrompt } from './CanvasFeedbackCard';
 import {
   extractEntryAttachments,
   resolveLegacyAttachmentFallbackText,
@@ -2618,6 +2619,10 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const imageAtts = attachments.filter((a) => a.kind === 'image');
   const otherAtts = attachments.filter((a) => a.kind !== 'image');
   const hasUserTextBubble = Boolean(editing || textContent);
+  const parsedCanvasFeedback = useMemo(
+    () => (isUser && !editing && textContent ? parseCanvasFeedbackPrompt(textContent) : null),
+    [isUser, editing, textContent],
+  );
 
   const rawInterBot = entry as { fromAgent?: unknown; toAgent?: unknown };
   const fromRef = resolvePeerRef(rawInterBot.fromAgent);
@@ -3172,6 +3177,28 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           {isUser ? (
             <>
               {hasUserTextBubble && !loneLinkMsg && (
+                parsedCanvasFeedback ? (
+                  <div
+                    data-context-selected={isContextActive ? 'true' : undefined}
+                    onContextMenu={(e) => {
+                      if (multiSelectMode) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openContextMenu(pointAnchor(e.clientX, e.clientY), 'end');
+                    }}
+                    className={`max-w-full min-w-0 ${userContextBgClass}`}
+                  >
+                    <CanvasFeedbackCard
+                      feedback={parsedCanvasFeedback}
+                      highlightQuery={highlightQuery}
+                    />
+                    {isEdited && (
+                      <div className="mt-1 text-[10.5px] opacity-65 text-right">
+                        {bi('已编辑', 'edited', lang)}
+                      </div>
+                    )}
+                  </div>
+                ) : (
                 <div
                   data-context-selected={isContextActive ? 'true' : undefined}
                   onContextMenu={(e) => {
@@ -3244,6 +3271,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
                     </div>
                   )}
                 </div>
+                )
               )}
               {/* AfterBubbleImages BELOW user bubble */}
               {renderImagesBlock('mt-0.5')}
