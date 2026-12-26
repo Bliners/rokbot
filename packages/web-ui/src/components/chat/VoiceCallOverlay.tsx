@@ -424,6 +424,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const [captionsOpen, setCaptionsOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferring, setTransferring] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const handleTransferCall = async (toAgentId: string) => {
     if (!agentId || !toAgentId || transferring) return;
@@ -842,6 +843,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       setCaptionsOpen(false);
       setMicStatus('idle');
       setPrefFeedback('none');
+      setVoiceError(null);
       callIdRef.current = `vcall-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       callStartedAtMsRef.current = Date.now();
       wasLiveRef.current = false;
@@ -1143,6 +1145,25 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           if (cancelled || userEndedRef.current) return;
           const ws = new WebSocket(wsUrl, [protocol]);
           wsRef.current = ws;
+          let disconnectHandled = false;
+          const handleDisconnect = (reason?: string, closeCode?: number) => {
+            if (cancelled || userEndedRef.current || disconnectHandled) return;
+            disconnectHandled = true;
+            setActivity('quiet');
+            if (closeCode === 1000) {
+              setPhase('ending');
+              return;
+            }
+            if (reason) {
+              setVoiceError(reason);
+            }
+            if (reconnectAttempt < VOICE_MAX_REDIAL_ATTEMPTS) {
+              setPhase('reconnecting');
+              setReconnectAttempt((n) => n + 1);
+            } else {
+              setPhase('failed');
+            }
+          };
 
           ws.onopen = async () => {
             if (cancelled || userEndedRef.current) {
@@ -1151,6 +1172,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             }
             const isFirstConnect = !wasLiveRef.current;
             wasLiveRef.current = true;
+            setVoiceError(null);
             setPhase('live');
             setActivity('quiet');
             if (isFirstConnect) {
@@ -1238,6 +1260,31 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                   });
                 }
                 setActivity('agent-thinking');
+              } else if (msg.type === 'error') {
+                const errPayload = msg as {
+                  error?: { code?: string; message?: string };
+                  code?: string;
+                  message?: string;
+                };
+                const errCode = errPayload.error?.code ?? errPayload.code;
+                const rawErrMsg = errPayload.error?.message ?? errPayload.message;
+                const friendlyMsg =
+                  errCode === 'stt_unavailable'
+                    ? bi(
+                        '语音识别 (STT) 服务异常或未配置，请在管理后台检查语音识别配置',
+                        'Speech-to-text (STT) is unavailable or unconfigured. Check Admin voice settings.',
+                        lang,
+                      )
+                    : errCode === 'tts_unavailable'
+                      ? bi(
+                          '语音合成 (TTS) 服务异常或未配置，请在管理后台检查 TTS 配置',
+                          'Text-to-speech (TTS) is unavailable or unconfigured. Check Admin voice settings.',
+                          lang,
+                        )
+                      : rawErrMsg || bi('语音服务异常，请重试', 'Voice service error, please retry', lang);
+                setActivity('quiet');
+                setVoiceError(friendlyMsg);
+                pushToast(friendlyMsg, 'danger');
               } else if (msg.type === 'response.done') {
                 const respId = msg.response?.id ?? msg.response_id;
                 const finalText = currentRespTextRef.current.trim();
@@ -1281,38 +1328,35 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           };
 
           ws.onerror = () => {
-            if (cancelled || userEndedRef.current) return;
-            setActivity('quiet');
-            if (reconnectAttempt < VOICE_MAX_REDIAL_ATTEMPTS) {
-              setPhase('reconnecting');
-              setReconnectAttempt((n) => n + 1);
-            } else {
-              setPhase('failed');
-            }
+            handleDisconnect(
+              bi(
+                '语音 WebSocket 连接异常，正在尝试重连…',
+                'Voice WebSocket error, reconnecting…',
+                lang,
+              ),
+            );
           };
 
           ws.onclose = (ev) => {
-            if (cancelled || userEndedRef.current) return;
-            setActivity('quiet');
-            if (ev.code !== 1000 && reconnectAttempt < VOICE_MAX_REDIAL_ATTEMPTS) {
-              setPhase('reconnecting');
-              setReconnectAttempt((n) => n + 1);
-            } else if (phase !== 'failed') {
-              setPhase('ending');
-            }
+            handleDisconnect(
+              ev.reason || (ev.code !== 1000 ? `WebSocket closed (${ev.code})` : undefined),
+              ev.code,
+            );
           };
         })
         .catch((err) => {
           if (cancelled || userEndedRef.current) return;
+          const msg =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : bi('语音通话不可用', 'Voice call unavailable', lang);
+          setVoiceError(msg);
           if (reconnectAttempt < VOICE_MAX_REDIAL_ATTEMPTS) {
             setPhase('reconnecting');
             setReconnectAttempt((n) => n + 1);
           } else {
             setPhase('failed');
-            pushToast(
-              err instanceof Error ? err.message : bi('语音通话不可用', 'Voice call unavailable', lang),
-              'danger',
-            );
+            pushToast(msg, 'danger');
           }
         });
     };
@@ -2171,22 +2215,25 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             </div>
           )}
 
-          {phase === 'failed' && (
-            <div className="px-4 py-2 border-t border-[var(--rok-border-subtle)] flex items-center justify-between text-[12px]">
-              <span className="text-[var(--rok-danger)] font-medium">
-                {bi('语音连接已断开', 'Voice call disconnected', lang)}
+          {(phase === 'failed' || voiceError) && (
+            <div className="px-4 py-2 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[12px]">
+              <span className="text-[var(--rok-danger)] font-medium truncate">
+                {voiceError || bi('语音连接已断开', 'Voice call disconnected', lang)}
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setPhase('connecting');
-                  setReconnectAttempt((n) => n + 1);
-                }}
-                className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                {bi('重连', 'Reconnect', lang)}
-              </button>
+              {phase === 'failed' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoiceError(null);
+                    setPhase('connecting');
+                    setReconnectAttempt((n) => n + 1);
+                  }}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  {bi('重连', 'Reconnect', lang)}
+                </button>
+              )}
             </div>
           )}
 
@@ -2392,22 +2439,28 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             </div>
           )}
 
-          {phase === 'failed' && (
-            <div className="mx-4 mb-2.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-danger)]/10 border border-[var(--rok-danger)]/25 flex items-center justify-between text-[12px]">
-              <span className="text-[var(--rok-danger)] font-medium">
-                {bi('语音连接已断开', 'Voice call disconnected', lang)}
+          {(phase === 'failed' || voiceError) && (
+            <div
+              data-testid="voice-call-error-banner"
+              className="mx-4 mb-2.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-danger)]/10 border border-[var(--rok-danger)]/25 flex items-center justify-between gap-2 text-[12px]"
+            >
+              <span className="text-[var(--rok-danger)] font-medium line-clamp-2">
+                {voiceError || bi('语音连接已断开', 'Voice call disconnected', lang)}
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setPhase('connecting');
-                  setReconnectAttempt((n) => n + 1);
-                }}
-                className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                {bi('重连', 'Reconnect', lang)}
-              </button>
+              {phase === 'failed' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoiceError(null);
+                    setPhase('connecting');
+                    setReconnectAttempt((n) => n + 1);
+                  }}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  {bi('重连', 'Reconnect', lang)}
+                </button>
+              )}
             </div>
           )}
 

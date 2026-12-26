@@ -6370,6 +6370,57 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     return hay.indexOf('fish.audio') !== -1 || hay.indexOf('fish-audio') !== -1 || hay.indexOf('fishaudio') !== -1 || (sec && sec.provider === 'fish');
   }
 
+  function detectUiMediaProviderKind(prov) {
+    var base = String((prov && prov.baseUrl) || '').toLowerCase();
+    var oid = String((prov && prov.oauthProviderId) || '').toLowerCase();
+    var pid = String((prov && prov.id) || '').toLowerCase();
+    if (oid === 'openai-codex' || base.indexOf('chatgpt.com/backend-api/codex') !== -1) return 'openai-codex';
+    if (base.indexOf('openrouter.ai') !== -1 || pid.indexOf('openrouter') !== -1) return 'openrouter';
+    if (base.indexOf('fish.audio') !== -1 || pid.indexOf('fish-audio') !== -1 || pid.indexOf('fishaudio') !== -1) return 'fish';
+    if (base.indexOf('elevenlabs.io') !== -1 || pid.indexOf('elevenlabs') !== -1) return 'elevenlabs';
+    if (base.indexOf('deepgram.com') !== -1 || pid.indexOf('deepgram') !== -1) return 'deepgram';
+    if (base.indexOf('fal.run') !== -1 || base.indexOf('fal.ai') !== -1 || pid.indexOf('fal-ai') !== -1) return 'fal';
+    if (base.indexOf('replicate.com') !== -1 || pid.indexOf('replicate') !== -1) return 'replicate';
+    if (base.indexOf('groq.com') !== -1 || pid.indexOf('groq') !== -1) return 'groq';
+    return 'openai';
+  }
+
+  function deriveUiMediaEndpoint(secKey, providerKind, rawBase) {
+    var cleanBase = String(rawBase || '').replace(/\\/+$/, '');
+    var origin = cleanBase.replace(/\\/v1$/i, '');
+    try { origin = new URL(cleanBase).origin; } catch (e) {}
+    if (secKey === 'tts') {
+      if (/\\/(tts|audio\\/speech|text-to-speech)$/i.test(cleanBase)) return { baseUrl: cleanBase, endpoint: cleanBase };
+      if (providerKind === 'fish') return { baseUrl: cleanBase, endpoint: origin + '/v1/tts' };
+      if (providerKind === 'elevenlabs') return { baseUrl: cleanBase, endpoint: cleanBase + '/text-to-speech' };
+      return { baseUrl: cleanBase, endpoint: cleanBase + '/audio/speech' };
+    }
+    if (secKey === 'stt') {
+      if (/\\/(transcriptions|asr|listen|transcribe)$/i.test(cleanBase)) return { baseUrl: cleanBase, endpoint: cleanBase };
+      if (providerKind === 'fish') return { baseUrl: cleanBase, endpoint: origin + '/v1/asr' };
+      if (providerKind === 'openai-codex') return { baseUrl: cleanBase, endpoint: 'https://chatgpt.com/backend-api/transcribe' };
+      if (providerKind === 'deepgram') return { baseUrl: cleanBase, endpoint: cleanBase + '/listen' };
+      return { baseUrl: cleanBase, endpoint: cleanBase + '/audio/transcriptions' };
+    }
+    if (secKey === 'imageGen') {
+      if (/\\/(images\\/generations|responses|chat\\/completions)$/i.test(cleanBase)) return { baseUrl: cleanBase, endpoint: cleanBase };
+      if (providerKind === 'openrouter') return { baseUrl: cleanBase, endpoint: cleanBase + '/chat/completions' };
+      if (providerKind === 'openai-codex') return { baseUrl: cleanBase, endpoint: cleanBase + '/responses' };
+      if (providerKind === 'fal') return { baseUrl: cleanBase, endpoint: cleanBase };
+      return { baseUrl: cleanBase, endpoint: cleanBase + '/images/generations' };
+    }
+    if (secKey === 'videoGen') {
+      if (/\\/videos$/i.test(cleanBase)) return { baseUrl: cleanBase, endpoint: cleanBase };
+      return { baseUrl: cleanBase, endpoint: cleanBase + '/videos' };
+    }
+    if (secKey === 'realtimeVoice') {
+      var wsBase = cleanBase.replace(/^https:\\/\\//i, 'wss://').replace(/^http:\\/\\//i, 'ws://');
+      var wsUrl = wsBase.slice(-9) === '/realtime' ? wsBase : (wsBase + '/realtime');
+      return { baseUrl: wsUrl, endpoint: wsUrl, url: wsUrl };
+    }
+    return { baseUrl: cleanBase, endpoint: cleanBase };
+  }
+
   async function loadMedia() {
     var tasks = [
       api('/media-config').catch(function () { return null; }),
@@ -7092,9 +7143,13 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       payload.tts.voiceCandidates = cachedEntry.voices.slice(0, 40);
     }
     if (val('mcRvKey')) payload.realtimeVoice.apiKey = val('mcRvKey');
+    else if (!payload.realtimeVoice.providerId && !payload.realtimeVoice.baseUrl) payload.realtimeVoice.clearApiKey = true;
     if (val('mcSttKey')) payload.stt.apiKey = val('mcSttKey');
+    else if (!payload.stt.providerId && !payload.stt.baseUrl && payload.stt.provider === 'host-native') payload.stt.clearApiKey = true;
     if (val('mcTtsKey')) payload.tts.apiKey = val('mcTtsKey');
+    else if (!payload.tts.providerId && !payload.tts.baseUrl && payload.tts.provider === 'host-native') payload.tts.clearApiKey = true;
     if (val('mcImgKey')) payload.imageGen.apiKey = val('mcImgKey');
+    else if (!payload.imageGen.providerId && !payload.imageGen.baseUrl && payload.imageGen.provider === 'demo') payload.imageGen.clearApiKey = true;
     if (val('mcVidKey')) payload.videoGen.apiKey = val('mcVidKey');
     if (val('mcWsKey')) payload.webSearch.apiKey = val('mcWsKey');
     return payload;
@@ -7120,25 +7175,92 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           modality: mod,
           onSelect: function (nextProvId, nextModelId, isCustom) {
             state.mediaConfig = state.mediaConfig || {};
-            state.mediaConfig[secKey] = state.mediaConfig[secKey] || {};
+            var sec = state.mediaConfig[secKey] = state.mediaConfig[secKey] || {};
             state.mediaAdvOpen = state.mediaAdvOpen || {};
+            var patchPayload = null;
+            var toastLabel = '';
             if (isCustom) {
-              state.mediaConfig[secKey].providerId = '';
+              sec.providerId = '';
+              sec.providerName = '';
+              sec.oauthAccountId = '';
               state.mediaAdvOpen[secKey] = true;
-            } else {
-              state.mediaConfig[secKey].providerId = nextProvId;
-              if (nextModelId) state.mediaConfig[secKey].model = nextModelId;
-              state.mediaAdvOpen[secKey] = false;
-              if (nextProvId) {
-                state.mediaConfig[secKey].enabled = true;
-                var provs = (state.modelResp && state.modelResp.config && state.modelResp.config.providers) || [];
-                var pObj = provs.find(function (p) { return p.id === nextProvId; });
-                if (pObj && secKey === 'tts' && mediaProviderSupportsFish(pObj, null)) {
-                  state.mediaConfig[secKey].provider = 'fish';
-                }
-              }
+              state.mediaDirty = true;
+              render();
+              return;
             }
+            if (!nextProvId) {
+              var builtinProv = (secKey === 'stt' || secKey === 'tts') ? 'host-native' : (secKey === 'imageGen' ? 'demo' : 'openai');
+              sec.providerId = '';
+              sec.providerName = '';
+              sec.provider = builtinProv;
+              sec.baseUrl = '';
+              sec.endpoint = '';
+              sec.url = '';
+              sec.oauthAccountId = '';
+              sec.hasApiKey = false;
+              state.mediaAdvOpen[secKey] = false;
+              patchPayload = {
+                enabled: sec.enabled !== false,
+                providerId: '',
+                provider: builtinProv,
+                baseUrl: '',
+                endpoint: '',
+                url: '',
+                clearApiKey: true,
+                model: sec.model || ''
+              };
+              toastLabel = t('已切换为内置默认', 'Switched to built-in default');
+            } else {
+              var provs = (state.modelResp && state.modelResp.config && state.modelResp.config.providers) || [];
+              var pObj = provs.find(function (p) { return p.id === nextProvId; }) || null;
+              var pKind = pObj ? detectUiMediaProviderKind(pObj) : (sec.provider || 'openai');
+              var derived = pObj ? deriveUiMediaEndpoint(secKey, pKind, pObj.baseUrl || '') : { baseUrl: '', endpoint: '' };
+              sec.enabled = true;
+              sec.providerId = nextProvId;
+              sec.providerName = (pObj && pObj.name) || '';
+              sec.provider = pKind;
+              sec.baseUrl = derived.baseUrl;
+              sec.endpoint = derived.endpoint;
+              sec.url = derived.url || '';
+              sec.oauthAccountId = (pObj && pObj.authType === 'oauth' && pObj.oauthAccountId) ? pObj.oauthAccountId : '';
+              sec.hasApiKey = Boolean(pObj && pObj.hasApiKey);
+              if (nextModelId) sec.model = nextModelId;
+              state.mediaAdvOpen[secKey] = false;
+              patchPayload = {
+                enabled: true,
+                providerId: nextProvId,
+                model: sec.model || ''
+              };
+              if (secKey === 'stt' && sec.language) patchPayload.language = sec.language;
+              if (secKey === 'tts') {
+                if (sec.voice) patchPayload.voice = sec.voice;
+                if (sec.referenceId) patchPayload.referenceId = sec.referenceId;
+                if (sec.speed != null) patchPayload.speed = Number(sec.speed || 1.0);
+              }
+              if (secKey === 'videoGen') {
+                if (sec.resolution) patchPayload.resolution = sec.resolution;
+                if (sec.aspectRatio) patchPayload.aspectRatio = sec.aspectRatio;
+                if (sec.duration != null) patchPayload.duration = Number(sec.duration || 5);
+              }
+              toastLabel = t('已切换为 ', 'Switched to ') + ((pObj && pObj.name) || nextProvId) + (sec.model ? (' · ' + sec.model) : '');
+            }
+            state.mediaTestResults = state.mediaTestResults || {};
+            delete state.mediaTestResults[secKey];
             render();
+            var saveBody = {};
+            saveBody[secKey] = patchPayload;
+            api('/media-config', { method: 'PUT', body: JSON.stringify(saveBody) }).then(function (resp) {
+              if (resp && resp.config && typeof resp.config === 'object') {
+                state.mediaConfig = resp.config;
+              }
+              state.mediaDirty = false;
+              toast(toastLabel, 'success');
+              render();
+            }).catch(function (err) {
+              state.mediaDirty = true;
+              toast((err && err.message) || t('切换保存失败，请点击右上角保存配置', 'Failed to persist switch; please click Save'), 'danger');
+              render();
+            });
           }
         });
       };

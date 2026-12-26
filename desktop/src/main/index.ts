@@ -1081,6 +1081,7 @@ async function main(): Promise<void> {
         void agyRemoteServiceRef?.stop();
         void stablePluginProxy.stop();
         hostBridge.stopAllStreams();
+        hostBridge.disposeVoiceProxy();
         void pluginHost.closeAll();
         toastManager.destroy();
         void tailcat.stop();
@@ -1865,7 +1866,7 @@ async function main(): Promise<void> {
     });
 
     const url = buildRendererAppUrl(resolveBaseAppUrl(), { popout: '1', agentId: cleanId });
-    await popout.loadURL(url);
+    void popout.loadURL(url).catch(() => undefined);
     return true;
   };
 
@@ -3958,10 +3959,18 @@ async function main(): Promise<void> {
         const parsed = new URL(details.url);
         if (parsed.pathname.includes('/local/voice/')) {
           const requestHeaders = { ...details.requestHeaders };
+          const httpProto =
+            parsed.protocol === 'wss:' ? 'https:' : parsed.protocol === 'ws:' ? 'http:' : parsed.protocol;
+          const targetOrigin = `${httpProto}//${parsed.host}`;
+          let replacedOrigin = false;
           for (const key of Object.keys(requestHeaders)) {
             if (key.toLowerCase() === 'origin') {
-              requestHeaders[key] = 'file://';
+              requestHeaders[key] = targetOrigin;
+              replacedOrigin = true;
             }
+          }
+          if (!replacedOrigin) {
+            requestHeaders.Origin = targetOrigin;
           }
           callback({ requestHeaders });
           return;
@@ -4473,6 +4482,7 @@ async function main(): Promise<void> {
     void agyRemoteService.stop();
     void stablePluginProxy.stop();
     hostBridge.stopAllStreams();
+    hostBridge.disposeVoiceProxy();
     attachmentStaging.resetForAccountSwitch();
     void pluginHost.closeAll();
     toastManager.destroy();

@@ -45,7 +45,13 @@ import {
 import { sha256Hex, TOKEN_RE, uuid } from '../util/ids.js';
 import { RateLimiter } from '../util/rate-limit.js';
 import { handleAdminApi } from './admin-routes.js';
-import { registerExternalOAuthResolver, unregisterExternalOAuthResolver } from './external-services.js';
+import { buildExternalAdminMediaResolver } from './admin-media-config.js';
+import {
+  registerExternalAdminMediaResolver,
+  registerExternalOAuthResolver,
+  unregisterExternalAdminMediaResolver,
+  unregisterExternalOAuthResolver,
+} from './external-services.js';
 import { ROKBOT_FAVICON_SVG } from './admin-ui-svg.js';
 import { ADMIN_HTML } from './admin-ui.js';
 import { handleAiServerRoute } from './aiserver-routes.js';
@@ -287,6 +293,10 @@ export class HostServer {
     this.providerPlugins = new ProviderPluginManager(this.db, opts.fetchImpl);
     registerExternalOAuthResolver(this.db.dataDir, (accountId) =>
       this.modelOAuth.resolveAccessTokenWithMeta(accountId),
+    );
+    registerExternalAdminMediaResolver(
+      this.db.dataDir,
+      buildExternalAdminMediaResolver(this.db),
     );
     this.boxManager = new BoxManager(this.db, {
       boxMode: opts.boxMode,
@@ -778,6 +788,7 @@ export class HostServer {
     await this.tailcat.close().catch(() => {});
     this.modelOAuth.close();
     unregisterExternalOAuthResolver(this.db.dataDir);
+    unregisterExternalAdminMediaResolver(this.db.dataDir);
     this.agyRuntime.tunnelHub.closeAll();
     this.agyRuntime.tailcatForwarder.closeAll();
     await this.agyRuntime.localProxy.stop();
