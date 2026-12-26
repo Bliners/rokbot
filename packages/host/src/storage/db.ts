@@ -828,23 +828,14 @@ export class HostDatabase {
         );
     }
 
-    const existingCua = this.db.prepare('SELECT id FROM plugins WHERE id = ?').get('cua-driver');
-    if (!existingCua) {
-      this.db
-        .prepare(
-          `INSERT INTO plugins (
-             id, machine_id, name, description, icon, category, version,
-             experimental, third_party, removable, enabled, available, running,
-             has_ui, ui_json, capabilities_json, created_at_ms
-           ) VALUES (?, 'local', ?, ?, 'monitor', 'automation', '1.0.0', 0, 0, 0, 1, 1, 1, 0, NULL, ?, ?)`,
-        )
-        .run(
-          'cua-driver',
-          'CUA 图形驱动 / CUA GUI Driver',
-          'Built-in cleanroom Desktop CUA GUI automation, screen capture, input, and accessibility driver',
-          JSON.stringify(['cua', 'screen', 'input', 'accessibility']),
-          now,
-        );
+    const existingComputerControl = this.getJsonScope<{ enabled?: boolean }>('computer_control', {});
+    if (typeof existingComputerControl?.enabled !== 'boolean') {
+      const legacyCua = this.db.prepare('SELECT enabled FROM plugins WHERE id = ?').get('cua-driver') as
+        | { enabled: number }
+        | undefined;
+      this.setJsonScope('computer_control', {
+        enabled: legacyCua ? Boolean(legacyCua.enabled) : true,
+      });
     }
   }
 

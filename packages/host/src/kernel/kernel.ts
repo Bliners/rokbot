@@ -51,6 +51,7 @@ import {
   StreamingToolPrefetcher,
   SubagentRuntime,
   SummarizationOrchestrator,
+  TOOL_SCREENSHOT_OBSERVATION_PREFIX,
   ToolExecutionJournal,
   ToolTimeoutSuspension,
   TurnStateHandle,
@@ -406,7 +407,12 @@ function normalizeDeliveredTextForDedupe(text: string): string {
 }
 
 export function isLongTaskToolName(toolName: string): boolean {
-  return LONG_TASK_TOOL_NAMES.has(toolName) || toolName.startsWith('plg_cua_driver_');
+  return (
+    LONG_TASK_TOOL_NAMES.has(toolName) ||
+    toolName.startsWith('computer_') ||
+    toolName.startsWith('plg_cua_driver_') ||
+    toolName.startsWith('cua_')
+  );
 }
 
 export function isSilentSentinelText(text: string, opts?: { afterSend?: boolean }): boolean {
@@ -3513,7 +3519,7 @@ export class AgentKernel {
         ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
       });
 
-      const visionImages: Array<{ mimeType: string; base64: string }> = [];
+      const visionFrames: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
       const pendingApprovalMetaById = new Map<
         string,
         {
@@ -3854,11 +3860,9 @@ export class AgentKernel {
             deliveredUserVisibleInTurn = true;
           }
 
-          if (execRes.imageAttachment) {
-            const visionFrame = this.readImageForVisionFeedback(execRes.imageAttachment);
-            if (visionFrame) {
-              visionImages.push(visionFrame);
-            }
+          const collectedVision = this.collectVisionFrames(execRes);
+          if (collectedVision.length > 0) {
+            visionFrames.push(...collectedVision);
           }
 
           const rawToolOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
@@ -4169,12 +4173,8 @@ export class AgentKernel {
 
       // Append screenshot visual observation ONLY after ALL role:'tool' messages of this batch
       // so OpenAI/Anthropic strict tool_use -> tool_result adjacency is preserved.
-      if (visionImages.length > 0) {
-        messages.push({
-          role: 'user',
-          content: '[Visual observation from tool screenshot]',
-          images: visionImages,
-        });
+      if (visionFrames.length > 0) {
+        messages.push(this.buildVisionObservationMessage(visionFrames));
       }
 
       // Recover from hallucinated/unoffered tool calls ONLY after all role:'tool' results
@@ -4664,6 +4664,54 @@ export class AgentKernel {
         }
       }
     }
+  }
+
+  private collectVisionFrames(
+    execRes: ToolExecutionResult,
+  ): Array<{ mimeType: string; base64: string; observationNote?: string }> {
+    const out: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
+    const seenPaths = new Set<string>();
+    const candidates: Array<{
+      path: string;
+      mimeType: string;
+      sizeBytes?: number;
+      observationNote?: string;
+    }> = [];
+    if (Array.isArray(execRes.visionAttachments)) {
+      for (const ref of execRes.visionAttachments) {
+        candidates.push(ref);
+      }
+    }
+    if (execRes.imageAttachment) {
+      candidates.push(execRes.imageAttachment);
+    }
+    for (const ref of candidates) {
+      if (!ref?.path || seenPaths.has(ref.path)) continue;
+      seenPaths.add(ref.path);
+      const frame = this.readImageForVisionFeedback(ref);
+      if (frame) {
+        out.push({
+          ...frame,
+          ...(ref.observationNote ? { observationNote: ref.observationNote } : {}),
+        });
+      }
+    }
+    return out;
+  }
+
+  private buildVisionObservationMessage(
+    frames: Array<{ mimeType: string; base64: string; observationNote?: string }>,
+  ): ChatMessage {
+    const notes = [...new Set(frames.map((f) => f.observationNote?.trim()).filter((n): n is string => Boolean(n)))];
+    const content =
+      notes.length > 0
+        ? `${TOOL_SCREENSHOT_OBSERVATION_PREFIX}\n${notes.join('\n')}`
+        : TOOL_SCREENSHOT_OBSERVATION_PREFIX;
+    return {
+      role: 'user',
+      content,
+      images: frames.map(({ mimeType, base64 }) => ({ mimeType, base64 })),
+    };
   }
 
   private readImageForVisionFeedback(imageAttachment: {
@@ -5504,10 +5552,13 @@ export class AgentKernel {
           let textAccum = '';
           const toolCalls: ToolCall[] = [];
           const subThinkSplitter = new ThinkTagSplitter();
+          const subOptimizedMessages = await optimizeMessageImages(pruneHistoricalToolResults(messages), {
+            signal: ctx.signal,
+          });
           for await (const { event } of this.router.streamWithFallback(
             speaker.id,
             {
-              messages,
+              messages: subOptimizedMessages,
               tools,
               signal: ctx.signal,
               metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
@@ -5542,6 +5593,7 @@ export class AgentKernel {
           }
 
           messages.push({ role: 'assistant', content: textAccum, toolCalls });
+          const subVisionFrames: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
           for (const tc of toolCalls) {
             if (ctx.signal.aborted) break;
             const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
@@ -5566,6 +5618,10 @@ export class AgentKernel {
                 lastActivity: tc.name,
               });
             }
+            const collectedVision = this.collectVisionFrames(execRes);
+            if (collectedVision.length > 0) {
+              subVisionFrames.push(...collectedVision);
+            }
             messages.push({
               role: 'tool',
               toolCallId: tc.id,
@@ -5573,6 +5629,9 @@ export class AgentKernel {
               content: typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output),
               isError: execRes.isError,
             });
+          }
+          if (subVisionFrames.length > 0) {
+            messages.push(this.buildVisionObservationMessage(subVisionFrames));
           }
 
           lastStepExecutedToolCalls = toolCalls.length > 0;
@@ -5958,6 +6017,7 @@ export class AgentKernel {
         textAccum += stepText;
         if (stepCalls.length === 0 || signal?.aborted) break;
         messages.push({ role: 'assistant', content: stepText, toolCalls: stepCalls });
+        const voiceVisionFrames: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
         for (const tc of stepCalls) {
           const review = this.tools.checkAutoReview(agentId, userId, tc.name, tc.arguments);
           if (review.blocked || review.required) {
@@ -5974,6 +6034,10 @@ export class AgentKernel {
             conversationAgentId: agentId,
             hostApproved: true,
           });
+          const collectedVision = this.collectVisionFrames(res);
+          if (collectedVision.length > 0) {
+            voiceVisionFrames.push(...collectedVision);
+          }
           messages.push({
             role: 'tool',
             toolCallId: tc.id,
@@ -5981,6 +6045,9 @@ export class AgentKernel {
             content: typeof res.output === 'string' ? res.output : JSON.stringify(res.output),
             isError: res.isError,
           });
+        }
+        if (voiceVisionFrames.length > 0) {
+          messages.push(this.buildVisionObservationMessage(voiceVisionFrames));
         }
       }
       const cleaned = textAccum.trim();

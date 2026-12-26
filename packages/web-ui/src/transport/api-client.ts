@@ -3545,10 +3545,66 @@ export class RokBotApi {
   }
 
   // Computers, Device, Notifications
-  async getComputers(): Promise<{ available: boolean; computers: ComputerNodeInfo[] }> {
-    const r = await this.transport.request<{ available: boolean; computers: ComputerNodeInfo[] }>({
+  async getComputers(): Promise<{
+    available: boolean;
+    computerControlEnabled?: boolean;
+    cuaPluginEnabled?: boolean;
+    hostLocalAvailable?: boolean;
+    computers: ComputerNodeInfo[];
+  }> {
+    const r = await this.transport.request<{
+      available: boolean;
+      computerControlEnabled?: boolean;
+      cuaPluginEnabled?: boolean;
+      hostLocalAvailable?: boolean;
+      computers: ComputerNodeInfo[];
+    }>({
       method: 'GET',
       path: '/local/computers',
+    });
+    return r.data;
+  }
+
+  async setComputerControlEnabled(enabled: boolean): Promise<{ ok: boolean; enabled: boolean }> {
+    const r = await this.transport.request<{ ok: boolean; enabled: boolean }>({
+      method: 'PATCH',
+      path: '/local/computers/cua/settings',
+      body: { enabled },
+    });
+    return r.data;
+  }
+
+  async updateComputer(
+    computerId: string,
+    patch: { label?: string; cuaEnabled?: boolean },
+  ): Promise<{ ok: boolean; computer?: ComputerNodeInfo }> {
+    const r = await this.transport.request<{ ok: boolean; computer?: ComputerNodeInfo }>({
+      method: 'PATCH',
+      path: `/local/computers/${encodeURIComponent(computerId)}`,
+      body: patch,
+    });
+    return r.data;
+  }
+
+  async emergencyStopComputer(
+    computerId: string,
+    reason?: string,
+  ): Promise<{ ok: boolean; computerId: string; stopped: boolean }> {
+    const r = await this.transport.request<{ ok: boolean; computerId: string; stopped: boolean }>({
+      method: 'POST',
+      path: `/local/computers/${encodeURIComponent(computerId)}/cua/stop`,
+      body: reason ? { reason } : {},
+    });
+    return r.data;
+  }
+
+  async resetComputerEmergencyStop(
+    computerId: string,
+  ): Promise<{ ok: boolean; computerId: string; stopped: boolean }> {
+    const r = await this.transport.request<{ ok: boolean; computerId: string; stopped: boolean }>({
+      method: 'POST',
+      path: `/local/computers/${encodeURIComponent(computerId)}/cua/reset-stop`,
+      body: {},
     });
     return r.data;
   }

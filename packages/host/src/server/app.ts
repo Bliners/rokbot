@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { AuthService, WEB_COOKIE_NAME, type AuthContext } from '../auth/service.js';
 import { BoxManager, type BoxMode } from '../box/client.js';
+import { HOST_LOCAL_COMPUTER_ID, HostCuaExecutor } from '../box/host-cua-driver.js';
+import { detectHostGuiCapabilities } from '../box/host-os-drivers.js';
 import { BoxUpdaterService } from '../box/updater.js';
+import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import { ComposioGatewayManager } from '../connectors/composio.js';
 import { ConnectorsManager } from '../connectors/manager.js';
 import { OAuthPkceManager } from '../connectors/oauth.js';
@@ -309,6 +312,63 @@ export class HostServer {
     });
     this.composio = new ComposioGatewayManager(this.db, opts.fetchImpl, opts.linkPreviewLookupFn);
     this.cuaRelay = new CuaRelay(this.db);
+    const hostCuaExecutor = new HostCuaExecutor({
+      execFn: async (req) => {
+        const client = this.boxManager.getClientForAgent('main');
+        if (!client) {
+          throw new HttpError(503, 'Host workspace client is unavailable');
+        }
+        return await client.exec(req);
+      },
+    });
+    this.cuaRelay.setHostCuaProvider({
+      isAvailable: () => {
+        const cfg = this.boxManager.getConfig();
+        return (
+          this.boxManager.getMode() === 'host' &&
+          cfg.hostGuiEnabled &&
+          detectHostGuiCapabilities(true).available
+        );
+      },
+      getComputerDescriptor: () => {
+        const cfg = this.boxManager.getConfig();
+        const cap = detectHostGuiCapabilities(cfg.hostGuiEnabled);
+        if (this.boxManager.getMode() !== 'host' || !cfg.hostGuiEnabled || !cap.available) {
+          return null;
+        }
+        return {
+          id: HOST_LOCAL_COMPUTER_ID,
+          label: `${os.hostname()} (Host)`,
+          hostname: os.hostname(),
+          platform: process.platform,
+          arch: process.arch,
+          connected: true,
+          online: true,
+          cuaEnabled: true,
+          cuaReady: !hostCuaExecutor.isEmergencyStopped(),
+          capabilities: ['cua', 'cua-v2', 'screen', 'input', 'accessibility', 'host-local'],
+          displays: [],
+          permissions: {
+            accessibility: 'granted',
+            screenRecording: 'granted',
+            platform: process.platform,
+            canPrompt: process.platform === 'darwin',
+          },
+          tools: CUA_DRIVER_TOOLS,
+          appVersion: null,
+          updateChannel: null,
+          updateState: 'idle',
+          updateProgress: 0,
+          latestVersion: null,
+          updateError: null,
+          updateUpdatedAtMs: null,
+          lastSeenAtMs: Date.now(),
+        };
+      },
+      execute: (action, args, timeoutMs) => hostCuaExecutor.execute(action, args, timeoutMs),
+      emergencyStop: (reason) => hostCuaExecutor.emergencyStop(reason),
+      resetEmergencyStop: () => hostCuaExecutor.resetEmergencyStop(),
+    });
     this.attachments = new AttachmentService(this.db);
     this.push = new PushDispatcher(this.db, opts.fetchImpl);
     this.kernel = new AgentKernel(

@@ -1,14 +1,55 @@
-import React, { useEffect, useState } from 'react';
-import { EyeOff, MessageSquare, Phone } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, EyeOff, MessageSquare, Phone, Search } from 'lucide-react';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
-import { getDesktopBridge, type DesktopCallBarState, type DesktopMountState } from '@/transport/desktop-bridge';
+import {
+  getDesktopBridge,
+  type DesktopCallBarState,
+  type DesktopMountResizeResult,
+  type DesktopMountState,
+} from '@/transport/desktop-bridge';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 
+const DRAG_THRESHOLD_PX = 4;
+const COMPACT_ORB_WINDOW_SIZE = 84;
+const CALL_PILL_WINDOW_SIZE = { width: 244, height: 92 };
+const MENU_WINDOW_SIZE = { width: 264, height: 416 };
+const BOT_USAGE_STORAGE_KEY = 'rokbot.desktopMount.usage.v1';
+
+function readUsageCounts(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(BOT_USAGE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function recordBotUsage(agentId: string): void {
+  try {
+    const counts = readUsageCounts();
+    counts[agentId] = (counts[agentId] ?? 0) + 1;
+    window.localStorage.setItem(BOT_USAGE_STORAGE_KEY, JSON.stringify(counts));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /**
- * Frameless, non-activating, click-through desktop companion avatar ("Desktop Mount").
- * Displays the mounted Bot with an attached live voice capsule when a call is active.
+ * Truly transparent, frameless, draggable desktop companion orb ("Desktop Mount").
+ * - Left-click: immediately opens standalone popout chat window for the active Bot.
+ * - Right-click: opens the clean, non-blurred Bot-switcher menu sorted by pinned/frequency/recency.
+ * - Clicking outside the menu or pressing Escape dismisses it immediately.
  */
 export const DesktopMountShell: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
@@ -20,8 +61,26 @@ export const DesktopMountShell: React.FC = () => {
   const [mountState, setMountState] = useState<DesktopMountState>({ visible: true });
   const [callState, setCallState] = useState<DesktopCallBarState>({ visible: false });
   const [menuOpen, setMenuOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [usageVersion, setUsageVersion] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const [align, setAlign] = useState<{
+    horizontalAlign: 'left' | 'right';
+    verticalAlign: 'top' | 'bottom';
+  }>({
+    horizontalAlign: 'right',
+    verticalAlign: 'bottom',
+  });
+
+  const isDraggingRef = useRef(false);
+  const didDragRef = useRef(false);
+  const dragOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.add('rok-transparent-shell');
+    }
     void Promise.all([refreshHostContext(), loadAgents()]);
     const bridge = getDesktopBridge();
     if (!bridge) return;
@@ -29,45 +88,128 @@ export const DesktopMountShell: React.FC = () => {
     void bridge.callBar?.getState().then(setCallState).catch(() => undefined);
     const unsubMount = bridge.desktopMount?.onStateChanged(setMountState);
     const unsubCall = bridge.callBar?.onStateChanged(setCallState);
+    const unsubDismiss = bridge.desktopMount?.onDismissMenu?.(() => {
+      setMenuOpen(false);
+      setSearchQuery('');
+    });
     return () => {
       unsubMount?.();
       unsubCall?.();
+      unsubDismiss?.();
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
     };
   }, [refreshHostContext, loadAgents]);
 
   useEffect(() => {
-    const bridge = getDesktopBridge();
-    if (!bridge?.desktopMount) return;
-    if (menuOpen) {
-      void bridge.desktopMount.resize(220, 250);
-      void bridge.desktopMount.setIgnoreMouse(false);
-    } else if (callState.visible && callState.phase && callState.phase !== 'idle' && callState.phase !== 'ended') {
-      void bridge.desktopMount.resize(220, 92);
-    } else {
-      void bridge.desktopMount.resize(92, 92);
+    if (!menuOpen) {
+      setSearchQuery('');
+      return;
     }
-  }, [menuOpen, callState.visible, callState.phase]);
-
-  const activeAgent =
-    agents.find((a) => a.id === mountState.agentId) ??
-    agents.find((a) => a.id === hostSettings.mainAgentId) ??
-    agents.find((a) => !a.isGroup) ??
-    null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [menuOpen]);
 
   const isCallActive =
     callState.visible &&
     (callState.phase === 'connecting' || callState.phase === 'live');
 
-  const setInteractive = (interactive: boolean) => {
+  useEffect(() => {
     const bridge = getDesktopBridge();
     if (!bridge?.desktopMount) return;
-    void bridge.desktopMount.setIgnoreMouse(!interactive && !menuOpen);
-  };
+    let cancelled = false;
+    const target = menuOpen
+      ? MENU_WINDOW_SIZE
+      : isCallActive
+        ? CALL_PILL_WINDOW_SIZE
+        : { width: COMPACT_ORB_WINDOW_SIZE, height: COMPACT_ORB_WINDOW_SIZE };
+
+    void bridge.desktopMount.setIgnoreMouse(false);
+    void Promise.resolve(
+      bridge.desktopMount.resize(target.width, target.height, { focusable: menuOpen }),
+    )
+      .then((res) => {
+        if (cancelled || !res) return;
+        const r = res as DesktopMountResizeResult;
+        if (r.horizontalAlign && r.verticalAlign) {
+          setAlign({
+            horizontalAlign: r.horizontalAlign,
+            verticalAlign: r.verticalAlign,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [menuOpen, isCallActive]);
+
+  const sortedBots = useMemo(() => {
+    const usage = readUsageCounts();
+    void usageVersion;
+    const pinnedIds = hostSettings.pinnedAgentIds ?? [];
+    const pinOrder = new Map<string, number>();
+    pinnedIds.forEach((id, idx) => pinOrder.set(id, idx));
+
+    const list = agents.filter((a) => !a.isGroup && !a.isHiddenFromSidebar);
+    return list.sort((a, b) => {
+      const aPin = pinOrder.get(a.id);
+      const bPin = pinOrder.get(b.id);
+      if (aPin !== undefined && bPin !== undefined) return aPin - bPin;
+      if (aPin !== undefined) return -1;
+      if (bPin !== undefined) return 1;
+
+      const aUse = usage[a.id] ?? 0;
+      const bUse = usage[b.id] ?? 0;
+      if (bUse !== aUse) return bUse - aUse;
+
+      const aTs = a.lastMessageAt ?? a.lastActivityAt ?? a.updatedAtMs ?? a.updatedAt ?? 0;
+      const bTs = b.lastMessageAt ?? b.lastActivityAt ?? b.updatedAtMs ?? b.updatedAt ?? 0;
+      if (bTs !== aTs) return bTs - aTs;
+
+      if (hostSettings.mainAgentId) {
+        if (a.id === hostSettings.mainAgentId) return -1;
+        if (b.id === hostSettings.mainAgentId) return 1;
+      }
+
+      return a.name.localeCompare(b.name);
+    });
+  }, [agents, hostSettings.pinnedAgentIds, hostSettings.mainAgentId, usageVersion]);
+
+  const filteredBots = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sortedBots;
+    return sortedBots.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        (a.title ?? '').toLowerCase().includes(q),
+    );
+  }, [sortedBots, searchQuery]);
+
+  const activeAgent =
+    agents.find((a) => a.id === mountState.agentId) ??
+    sortedBots.find((a) => a.id === hostSettings.mainAgentId) ??
+    sortedBots[0] ??
+    agents.find((a) => !a.isGroup) ??
+    null;
 
   const openMainChat = () => {
     const bridge = getDesktopBridge();
+    if (activeAgent) {
+      recordBotUsage(activeAgent.id);
+      setUsageVersion((v) => v + 1);
+    }
     if (activeAgent && bridge?.window?.openPopout) {
       void bridge.window.openPopout(activeAgent.id);
+    } else if (activeAgent && bridge?.openPopout) {
+      void bridge.openPopout(activeAgent.id);
     } else {
       bridge?.window?.show?.();
       bridge?.window?.focus?.();
@@ -81,8 +223,76 @@ export const DesktopMountShell: React.FC = () => {
   };
 
   const selectAgent = (agentId: string) => {
+    recordBotUsage(agentId);
+    setUsageVersion((v) => v + 1);
     setMenuOpen(false);
     void getDesktopBridge()?.desktopMount?.setAgent(agentId);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore pointer capture failures in synthetic test environments
+    }
+    isDraggingRef.current = true;
+    didDragRef.current = false;
+    dragOriginRef.current = { x: e.screenX, y: e.screenY };
+    void getDesktopBridge()?.desktopMount?.dragStart?.();
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!isDraggingRef.current) return;
+    const dist = Math.hypot(
+      e.screenX - dragOriginRef.current.x,
+      e.screenY - dragOriginRef.current.y,
+    );
+    if (!didDragRef.current && dist >= DRAG_THRESHOLD_PX) {
+      didDragRef.current = true;
+      setIsDragging(true);
+      setMenuOpen(false);
+    }
+    if (didDragRef.current && rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        void getDesktopBridge()?.desktopMount?.dragMove?.();
+      });
+    }
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!isDraggingRef.current) return;
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const wasDrag = didDragRef.current;
+    isDraggingRef.current = false;
+    setIsDragging(false);
+    void getDesktopBridge()?.desktopMount?.dragEnd?.(wasDrag);
+  };
+
+  const handleOrbClick = () => {
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    if (isCallActive) {
+      void getDesktopBridge()?.callBar?.sendAction('focus-chat');
+      return;
+    }
+    openMainChat();
   };
 
   const avatarState = isCallActive
@@ -91,106 +301,188 @@ export const DesktopMountShell: React.FC = () => {
       : 'idle'
     : 'idle';
 
+  const outerAlignClass = `${
+    align.verticalAlign === 'bottom' ? 'items-end' : 'items-start'
+  } ${align.horizontalAlign === 'right' ? 'justify-end' : 'justify-start'}`;
+
+  const stackClass = `${
+    align.verticalAlign === 'bottom' ? 'flex-col-reverse' : 'flex-col'
+  } ${align.horizontalAlign === 'right' ? 'items-end' : 'items-start'}`;
+
+  const rowClass = `${
+    align.horizontalAlign === 'right' ? 'flex-row-reverse' : 'flex-row'
+  }`;
+
+  const paddingClass = menuOpen ? 'p-3' : '';
+
   return (
     <div
       data-testid="desktop-mount-shell"
-      className="h-screen w-screen bg-transparent select-none overflow-hidden flex items-center justify-center p-2"
+      onClick={(e) => {
+        if (menuOpen && e.target === e.currentTarget) {
+          setMenuOpen(false);
+        }
+      }}
+      className={`h-screen w-screen bg-transparent select-none overflow-hidden flex ${outerAlignClass} ${paddingClass} ${
+        isDragging ? 'cursor-grabbing' : ''
+      }`}
     >
       <div
-        className="relative flex flex-col items-center gap-2"
-        onMouseEnter={() => setInteractive(true)}
-        onMouseLeave={() => setInteractive(false)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          setMenuOpen((v) => !v);
-        }}
+        data-testid="desktop-mount-stack"
+        className={`relative flex ${stackClass} gap-2`}
       >
-        <div className="flex items-center gap-2">
-        <button
-          type="button"
-          data-testid="desktop-mount-avatar-btn"
-          title={activeAgent?.name ?? 'RokBot'}
-          onClick={() => {
-            if (isCallActive) {
-              void getDesktopBridge()?.callBar?.sendAction('focus-chat');
-            } else {
+        <div className={`flex items-center gap-2 ${rowClass}`}>
+          <button
+            type="button"
+            data-testid="desktop-mount-avatar-btn"
+            title={bi(
+              `${activeAgent?.name ?? 'RokBot'} · 左键打开对话，右键切换 Bot`,
+              `${activeAgent?.name ?? 'RokBot'} · Click to chat, right-click to switch`,
+              lang,
+            )}
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            onClick={handleOrbClick}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
               setMenuOpen((v) => !v);
-            }
-          }}
-          className="relative rounded-full p-1 bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border)] shadow-lg hover:scale-105 transition-transform cursor-pointer focus:outline-none"
-        >
-          <RokBotLivingAvatar
-            id={activeAgent?.id ?? 'rokbot-mount'}
-            name={activeAgent?.name ?? 'RokBot'}
-            size={56}
-            livingState={avatarState}
-            idleAnimated={true}
-          />
-          {isCallActive && (
-            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-emerald-500 border-2 border-[var(--rok-bg-card)] flex items-center justify-center">
-              <Phone className="w-2.5 h-2.5 text-white" />
+            }}
+            className={`relative flex items-center justify-center w-[84px] h-[84px] p-0 m-0 bg-transparent border-0 shadow-none outline-none focus:outline-none select-none shrink-0 ${
+              isDragging ? 'cursor-grabbing' : 'cursor-pointer'
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center [filter:drop-shadow(0_6px_12px_rgba(0,0,0,0.22))] transition-transform duration-150 ${
+                isDragging ? 'scale-105' : 'hover:scale-105'
+              }`}
+            >
+              <RokBotLivingAvatar
+                id={activeAgent?.id ?? 'rokbot-mount'}
+                name={activeAgent?.name ?? 'RokBot'}
+                avatarColor={activeAgent?.avatarColor}
+                avatarShape={activeAgent?.avatarShape}
+                avatarStyle={activeAgent?.avatarStyle}
+                avatarUrl={activeAgent?.avatarUrl}
+                size={60}
+                livingState={avatarState}
+                idleAnimated={true}
+              />
             </span>
-          )}
-        </button>
+            {isCallActive && (
+              <span className="absolute bottom-2.5 right-2.5 w-4 h-4 rounded-full bg-emerald-500 shadow-md flex items-center justify-center">
+                <Phone className="w-2.5 h-2.5 text-white" />
+              </span>
+            )}
+          </button>
 
-        {isCallActive && !menuOpen && (
-          <div className="px-2.5 py-1.5 rounded-full bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] shadow-lg max-w-[130px]">
-            <div className="text-[11px] font-medium text-[var(--rok-text-primary)] truncate">
-              {callState.agentName || activeAgent?.name || 'RokBot'}
+          {isCallActive && !menuOpen && (
+            <div className="px-2.5 py-1.5 rounded-full bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.10] shadow-[0_6px_18px_rgba(0,0,0,0.16)] max-w-[140px]">
+              <div className="text-[11px] font-medium text-[var(--rok-text-primary)] truncate">
+                {callState.agentName || activeAgent?.name || 'RokBot'}
+              </div>
+              <div className="text-[10px] text-emerald-500 truncate">
+                {callState.activity === 'caller-speaking'
+                  ? bi('正在聆听…', 'Listening…', lang)
+                  : callState.activity === 'agent-thinking'
+                    ? bi('思考中…', 'Thinking…', lang)
+                    : callState.activity === 'agent-speaking'
+                      ? bi('正在回复…', 'Speaking…', lang)
+                      : bi('通话中', 'In call', lang)}
+              </div>
             </div>
-            <div className="text-[10px] text-emerald-500 truncate">
-              {callState.activity === 'caller-speaking'
-                ? bi('正在聆听…', 'Listening…', lang)
-                : callState.activity === 'agent-thinking'
-                  ? bi('思考中…', 'Thinking…', lang)
-                  : callState.activity === 'agent-speaking'
-                    ? bi('正在回复…', 'Speaking…', lang)
-                    : bi('通话中', 'In call', lang)}
-            </div>
-          </div>
-        )}
+          )}
         </div>
 
         {menuOpen && (
           <div
             data-testid="desktop-mount-menu"
-            className="w-44 rounded-xl bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] shadow-xl p-1.5 space-y-0.5 text-[12px]"
+            className="w-[228px] rounded-[16px] bg-[#FFFFFF] dark:bg-[#1E1E22] border border-black/[0.08] dark:border-white/[0.12] shadow-[0_10px_28px_rgba(0,0,0,0.16),0_1px_4px_rgba(0,0,0,0.06)] p-1.5 flex flex-col gap-1 text-[12px]"
           >
-            <button
-              type="button"
-              onClick={openMainChat}
-              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-left"
+            <div className="px-2 pt-1 pb-0.5 flex items-center justify-between text-[11px] font-medium text-[var(--rok-text-muted)]">
+              <span>{bi('切换 Bot', 'Switch Bot', lang)}</span>
+              <span className="tabular-nums">{sortedBots.length}</span>
+            </div>
+
+            {sortedBots.length > 8 && (
+              <div className="px-1 pb-0.5">
+                <div className="h-7 px-2 rounded-lg bg-[var(--rok-bg-surface-2)] flex items-center gap-1.5">
+                  <Search className="w-3 h-3 text-[var(--rok-text-muted)] shrink-0" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={bi('筛选 Bot…', 'Filter Bots…', lang)}
+                    className="w-full bg-transparent text-[11.5px] text-[var(--rok-text-primary)] placeholder:text-[var(--rok-text-muted)] outline-none cursor-text"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div
+              data-testid="desktop-mount-bot-list"
+              className="max-h-[224px] overflow-y-auto space-y-0.5 pr-0.5"
             >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>{bi('打开对话', 'Open chat', lang)}</span>
-            </button>
-            <div className="max-h-24 overflow-y-auto border-y border-[var(--rok-border-subtle)] my-1 py-1">
-              {agents
-                .filter((a) => !a.isGroup)
-                .slice(0, 6)
-                .map((a) => (
+              {filteredBots.map((a) => {
+                const isSelected = a.id === activeAgent?.id;
+                return (
                   <button
                     key={a.id}
                     type="button"
+                    data-testid={`desktop-mount-bot-item-${a.id}`}
                     onClick={() => selectAgent(a.id)}
-                    className={`w-full px-2 py-1 rounded-md text-left truncate hover:bg-[var(--rok-bg-surface-2)] ${
-                      a.id === activeAgent?.id
-                        ? 'font-semibold text-[var(--rok-accent)]'
-                        : 'text-[var(--rok-text-secondary)]'
+                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] text-left cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
+                        : 'text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/80 hover:text-[var(--rok-text-primary)]'
                     }`}
                   >
-                    {a.name}
+                    <span className="shrink-0 flex items-center justify-center">
+                      <RokBotLivingAvatar
+                        id={a.id}
+                        name={a.name}
+                        avatarColor={a.avatarColor}
+                        avatarShape={a.avatarShape}
+                        avatarStyle={a.avatarStyle}
+                        avatarUrl={a.avatarUrl}
+                        size={20}
+                        livingState="idle"
+                        idleAnimated={false}
+                      />
+                    </span>
+                    <span className="flex-1 min-w-0 truncate">{a.name}</span>
+                    {isSelected && <Check className="w-3.5 h-3.5 shrink-0 text-[var(--rok-accent)]" />}
                   </button>
-                ))}
+                );
+              })}
+              {filteredBots.length === 0 && (
+                <div className="px-2 py-3 text-center text-[11px] text-[var(--rok-text-muted)]">
+                  {bi('无匹配 Bot', 'No matching Bots', lang)}
+                </div>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={hideFromDesktop}
-              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] text-left"
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              <span>{bi('从桌面隐藏', 'Hide from desktop', lang)}</span>
-            </button>
+
+            <div className="border-t border-[var(--rok-border-subtle)] pt-1 space-y-0.5">
+              <button
+                type="button"
+                onClick={openMainChat}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-left cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>{bi('打开独立对话', 'Open chat window', lang)}</span>
+              </button>
+              <button
+                type="button"
+                onClick={hideFromDesktop}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[10px] hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] text-left cursor-pointer"
+              >
+                <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                <span>{bi('从桌面隐藏', 'Hide from desktop', lang)}</span>
+              </button>
+            </div>
           </div>
         )}
       </div>

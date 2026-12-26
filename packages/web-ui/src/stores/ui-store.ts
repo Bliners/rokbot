@@ -497,7 +497,14 @@ export const useUiStore = create<UiState>((set, get) => ({
       settingsOpen: true,
     }),
   closeSettings: () => set({ settingsOpen: false }),
-  openConnectors: (tab = 'catalog') => set({ connectorsOpen: true, connectorsTab: tab }),
+  openConnectors: (tab = 'catalog') =>
+    tab === 'cua'
+      ? set({
+          connectorsOpen: false,
+          settingsSection: 'computers',
+          settingsOpen: true,
+        })
+      : set({ connectorsOpen: true, connectorsTab: tab }),
   closeConnectors: () => set({ connectorsOpen: false }),
   setCuaStatus: (cuaStatus) => set({ cuaStatus }),
   setPendingConnectLink: (pendingConnectLink) => set({ pendingConnectLink }),

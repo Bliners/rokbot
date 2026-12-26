@@ -56,6 +56,15 @@ import {
 } from './cua-driver.js';
 import { findDeepLinkInArgv, parseDeepLink } from './deep-link.js';
 import {
+  CALL_BAR_COMPACT_HEIGHT,
+  CALL_BAR_WIDTH,
+  clampCallBarPosition,
+  clampOrbPosition,
+  computeAnchoredCallBarBounds,
+  computeAnchoredMountBounds,
+  DESKTOP_MOUNT_COMPACT_SIZE,
+} from './desktop-mount-geometry.js';
+import {
   DesktopRuntimeSettingsStore,
   readWindowsAutoStartRegistry,
   syncWindowsAutoStartRegistry,
@@ -123,6 +132,8 @@ import {
   buildPopoutWindowOptions,
   buildRendererAppUrl,
   buildSpotlightWindowOptions,
+  clampSpotlightDragPosition,
+  computeSpotlightBounds,
   getSurfaceBackgroundColor,
   getTitleBarOverlayOptions,
   WindowStateStore,
@@ -292,8 +303,39 @@ async function main(): Promise<void> {
 
   let mainWindow: BrowserWindow | null = null;
   let spotlightWindow: BrowserWindow | null = null;
+  let spotlightWidth = 640;
+  let spotlightHeight = 172;
+  let spotlightDragSession: {
+    startCursorX: number;
+    startCursorY: number;
+    startWinX: number;
+    startWinY: number;
+    width: number;
+    height: number;
+  } | null = null;
   let desktopMountWindow: BrowserWindow | null = null;
+  let desktopMountMenuOpen = false;
+  let desktopMountOrbAnchor: { x: number; y: number } | null = null;
+  let desktopMountDragSession: {
+    startCursorX: number;
+    startCursorY: number;
+    startOrbX: number;
+    startOrbY: number;
+  } | null = null;
   let callBarWindow: BrowserWindow | null = null;
+  let cuaIndicatorWindow: BrowserWindow | null = null;
+  let cuaEscRegistered = false;
+  let callBarAnchor: { x: number; y: number } | null = null;
+  let callBarVerticalAlign: 'top' | 'bottom' = 'top';
+  let callBarDragSession: {
+    startCursorX: number;
+    startCursorY: number;
+    startWinX: number;
+    startWinY: number;
+    width: number;
+    height: number;
+    verticalAlign: 'top' | 'bottom';
+  } | null = null;
   let sharedBrowserLoginWindow: BrowserWindow | null = null;
   let currentSpotlightShortcut = runtimeSettingsStore.getSpotlightShortcut() || 'CmdOrCtrl+Shift+Space';
   let currentDesktopMountState: { visible: boolean; agentId?: string; x?: number; y?: number } = {
@@ -306,9 +348,15 @@ async function main(): Promise<void> {
     visible: boolean;
     agentId?: string;
     agentName?: string;
+    avatarColor?: string;
+    avatarShape?: string;
+    avatarStyle?: string;
+    avatarUrl?: string;
     phase?: 'idle' | 'connecting' | 'live' | 'ended' | 'failed';
     activity?: 'quiet' | 'caller-speaking' | 'agent-thinking' | 'agent-speaking';
     caption?: string;
+    transcript?: Array<{ id: string; role: 'user' | 'assistant'; text: string; timestampMs?: number }>;
+    streamingText?: string;
     muted?: boolean;
     screenVisionEnabled?: boolean;
     elapsedSec?: number;
@@ -1095,9 +1143,6 @@ async function main(): Promise<void> {
     for (const entry of workbenchPopoutWindows.values()) {
       applyTitleBarOverlayToneToWindow(entry.win, tone);
     }
-    if (spotlightWindow && !spotlightWindow.isDestroyed()) {
-      spotlightWindow.setBackgroundColor(getSurfaceBackgroundColor(tone === 'dark'));
-    }
   };
 
   await app.whenReady();
@@ -1118,6 +1163,37 @@ async function main(): Promise<void> {
       shell,
     }),
     onStatusChange: (snap) => {
+      // Dynamically claim global Escape ONLY while CUA is actively running.
+      if (snap.running && !cuaEscRegistered) {
+        try {
+          cuaEscRegistered = globalShortcut.register('Escape', () => {
+            void triggerCuaEmergencyStop();
+          });
+        } catch {
+          cuaEscRegistered = false;
+        }
+      } else if (!snap.running && cuaEscRegistered) {
+        try {
+          globalShortcut.unregister('Escape');
+        } catch {
+          // ignore
+        }
+        cuaEscRegistered = false;
+      }
+
+      if (snap.running || snap.activeTask) {
+        void ensureCuaIndicatorWindow()
+          .then((win) => {
+            if (!win.isDestroyed() && !win.isVisible()) {
+              if (typeof win.showInactive === 'function') win.showInactive();
+              else win.show();
+            }
+          })
+          .catch(() => undefined);
+      } else if (cuaIndicatorWindow && !cuaIndicatorWindow.isDestroyed() && cuaIndicatorWindow.isVisible()) {
+        cuaIndicatorWindow.hide();
+      }
+
       broadcastToAllRenderers(IPC.CUA_STATUS_CHANGED, snap);
       syncTrayStatus();
     },
@@ -1791,6 +1867,9 @@ async function main(): Promise<void> {
     const opts = buildSpotlightWindowOptions(nativeTheme.shouldUseDarkColors, getActiveDisplayWorkArea());
     const win = new BrowserWindow({
       ...opts,
+      width: spotlightWidth,
+      height: spotlightHeight,
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
       title: 'RokBot Spotlight',
       icon: windowIcon.isEmpty() ? undefined : windowIcon,
       webPreferences: {
@@ -1802,18 +1881,18 @@ async function main(): Promise<void> {
       },
     });
 
+    if (process.platform === 'darwin') {
+      win.setAlwaysOnTop(true, 'floating');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+
     spotlightWindow = win;
     attachWindowNavigationAndState(win);
-
-    win.on('blur', () => {
-      if (!win.isDestroyed() && win.isVisible()) {
-        win.hide();
-      }
-    });
 
     win.on('close', (event) => {
       if (!isQuitting) {
         event.preventDefault();
+        spotlightDragSession = null;
         win.hide();
       }
     });
@@ -1821,6 +1900,7 @@ async function main(): Promise<void> {
     win.on('closed', () => {
       if (spotlightWindow === win) {
         spotlightWindow = null;
+        spotlightDragSession = null;
       }
     });
 
@@ -1830,6 +1910,7 @@ async function main(): Promise<void> {
   };
 
   const toggleSpotlight = async (): Promise<boolean> => {
+    spotlightDragSession = null;
     if (spotlightWindow && !spotlightWindow.isDestroyed() && spotlightWindow.isVisible()) {
       spotlightWindow.hide();
       return false;
@@ -1839,13 +1920,22 @@ async function main(): Promise<void> {
     if (cursorFollow) {
       const pt = screen.getCursorScreenPoint();
       const area = screen.getDisplayNearestPoint(pt).workArea;
-      const base = buildSpotlightWindowOptions(nativeTheme.shouldUseDarkColors, area);
-      const x = Math.max(area.x + 12, Math.min(area.x + area.width - base.width - 12, Math.round(pt.x - base.width / 2)));
-      const y = Math.max(area.y + 12, Math.min(area.y + area.height - base.height - 12, Math.round(pt.y + 18)));
-      win.setBounds({ x, y, width: base.width, height: base.height });
+      const computed = computeSpotlightBounds(area, { cursorFollow: true, cursor: pt });
+      const maxX = area.x + Math.max(8, area.width - spotlightWidth - 8);
+      const maxY = area.y + Math.max(8, area.height - spotlightHeight - 8);
+      const x = Math.max(area.x + 8, Math.min(maxX, Math.round(pt.x - spotlightWidth / 2)));
+      const y = Math.max(area.y + 8, Math.min(maxY, Math.round(pt.y - 12)));
+      win.setBounds({
+        x: Number.isFinite(x) ? x : computed.x,
+        y: Number.isFinite(y) ? y : computed.y,
+        width: spotlightWidth,
+        height: spotlightHeight,
+      });
     } else {
-      const centered = buildSpotlightWindowOptions(nativeTheme.shouldUseDarkColors, getActiveDisplayWorkArea());
-      win.setBounds({ x: centered.x, y: centered.y, width: centered.width, height: centered.height });
+      const area = getActiveDisplayWorkArea();
+      const x = Math.round(area.x + (area.width - spotlightWidth) / 2);
+      const y = Math.round(area.y + Math.max(48, (area.height - spotlightHeight) * 0.32));
+      win.setBounds({ x, y, width: spotlightWidth, height: spotlightHeight });
     }
     win.show();
     win.focus();
@@ -1875,30 +1965,41 @@ async function main(): Promise<void> {
     if (desktopMountWindow && !desktopMountWindow.isDestroyed()) {
       return desktopMountWindow;
     }
-    const area = getActiveDisplayWorkArea();
     const saved = runtimeSettingsStore.getDesktopMount();
-    const width = 92;
-    const height = 92;
-    const x =
-      typeof saved.x === 'number'
-        ? Math.max(area.x, Math.min(area.x + area.width - width, saved.x))
-        : area.x + area.width - width - 24;
-    const y =
-      typeof saved.y === 'number'
-        ? Math.max(area.y, Math.min(area.y + area.height - height, saved.y))
-        : area.y + area.height - height - 96;
+    let area = getActiveDisplayWorkArea();
+    if (typeof saved.x === 'number' && typeof saved.y === 'number') {
+      try {
+        area = screen.getDisplayNearestPoint({ x: saved.x, y: saved.y }).workArea;
+      } catch {
+        area = getActiveDisplayWorkArea();
+      }
+    }
+    const moveFloatingWindow = (win: BrowserWindow, x: number, y: number, width: number, height: number) => {
+      if (process.platform === 'win32') {
+        win.setBounds({ x, y, width, height });
+      } else {
+        win.setPosition(x, y, false);
+      }
+    };
+    const anchor = clampOrbPosition(saved.x, saved.y, area, DESKTOP_MOUNT_COMPACT_SIZE);
+    desktopMountOrbAnchor = anchor;
+    const width = DESKTOP_MOUNT_COMPACT_SIZE;
+    const height = DESKTOP_MOUNT_COMPACT_SIZE;
     const win = new BrowserWindow({
-      x,
-      y,
+      x: anchor.x,
+      y: anchor.y,
       width,
       height,
       frame: false,
       transparent: true,
       alwaysOnTop: true,
-      focusable: false,
+      focusable: true,
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
       skipTaskbar: true,
       hasShadow: false,
       resizable: false,
+      roundedCorners: false,
+      acceptFirstMouse: true,
       show: false,
       backgroundColor: '#00000000',
       webPreferences: {
@@ -1912,12 +2013,23 @@ async function main(): Promise<void> {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
-    win.setIgnoreMouseEvents(true, { forward: true });
+    // Keep mouse events active in compact orb mode so hand cursor and first click/drag respond immediately.
+    win.setIgnoreMouseEvents(false);
+    void moveFloatingWindow;
     desktopMountWindow = win;
     attachWindowNavigationAndState(win);
+    win.on('blur', () => {
+      if (desktopMountDragSession) return;
+      if (desktopMountMenuOpen && !win.isDestroyed()) {
+        desktopMountMenuOpen = false;
+        win.webContents.send(IPC.DESKTOP_MOUNT_DISMISS_MENU);
+      }
+    });
     win.on('closed', () => {
       if (desktopMountWindow === win) {
         desktopMountWindow = null;
+        desktopMountMenuOpen = false;
+        desktopMountDragSession = null;
         if (currentDesktopMountState.visible) {
           currentDesktopMountState = { ...currentDesktopMountState, visible: false };
           broadcastDesktopMountState();
@@ -1962,22 +2074,30 @@ async function main(): Promise<void> {
       return callBarWindow;
     }
     const area = getActiveDisplayWorkArea();
-    const width = 420;
-    const height = 104;
-    const x = Math.round(area.x + (area.width - width) / 2);
-    const y = area.y + 12;
+    const initialPos = clampCallBarPosition(
+      callBarAnchor?.x,
+      callBarAnchor?.y,
+      area,
+      CALL_BAR_WIDTH,
+      CALL_BAR_COMPACT_HEIGHT,
+    );
+    callBarAnchor = initialPos;
+    callBarVerticalAlign = 'top';
     const win = new BrowserWindow({
-      x,
-      y,
-      width,
-      height,
+      x: initialPos.x,
+      y: initialPos.y,
+      width: CALL_BAR_WIDTH,
+      height: CALL_BAR_COMPACT_HEIGHT,
       frame: false,
       transparent: true,
       alwaysOnTop: true,
       focusable: false,
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
       skipTaskbar: true,
       hasShadow: false,
       resizable: false,
+      roundedCorners: false,
+      acceptFirstMouse: true,
       show: false,
       backgroundColor: '#00000000',
       webPreferences: {
@@ -1991,15 +2111,65 @@ async function main(): Promise<void> {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     }
-    win.setIgnoreMouseEvents(true, { forward: true });
+    win.setIgnoreMouseEvents(false);
     callBarWindow = win;
     attachWindowNavigationAndState(win);
     win.on('closed', () => {
       if (callBarWindow === win) {
         callBarWindow = null;
+        callBarDragSession = null;
       }
     });
     const url = buildRendererAppUrl(resolveBaseAppUrl(), { callBar: '1' });
+    await win.loadURL(url);
+    return win;
+  };
+
+  const ensureCuaIndicatorWindow = async (): Promise<BrowserWindow> => {
+    if (cuaIndicatorWindow && !cuaIndicatorWindow.isDestroyed()) {
+      return cuaIndicatorWindow;
+    }
+    const area = getActiveDisplayWorkArea();
+    const width = 380;
+    const height = 58;
+    const x = Math.round(area.x + (area.width - width) / 2);
+    const y = Math.round(area.y + area.height - height - 22);
+    const win = new BrowserWindow({
+      x,
+      y,
+      width,
+      height,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      focusable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      resizable: false,
+      roundedCorners: false,
+      acceptFirstMouse: true,
+      show: false,
+      backgroundColor: '#00000000',
+      webPreferences: {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    if (process.platform === 'darwin') {
+      win.setAlwaysOnTop(true, 'floating');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    }
+    win.setIgnoreMouseEvents(false);
+    cuaIndicatorWindow = win;
+    attachWindowNavigationAndState(win);
+    win.on('closed', () => {
+      if (cuaIndicatorWindow === win) {
+        cuaIndicatorWindow = null;
+      }
+    });
+    const url = buildRendererAppUrl(resolveBaseAppUrl(), { cuaIndicator: '1' });
     await win.loadURL(url);
     return win;
   };
@@ -2124,7 +2294,7 @@ async function main(): Promise<void> {
 
   secureIpc.onSync(IPC.BOOT_SNAPSHOT_SYNC, (event): DesktopBootSnapshot => {
     const senderWin = BrowserWindow.fromWebContents(event.sender);
-    let windowRole: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' = 'main';
+    let windowRole: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' | 'cua-indicator' = 'main';
     let popoutAgentId: string | null = null;
     let popoutWorkbenchTabId: string | null = null;
     let popoutWorkbenchTitle: string | null = null;
@@ -2134,6 +2304,8 @@ async function main(): Promise<void> {
       windowRole = 'desktop-mount';
     } else if (senderWin && senderWin === callBarWindow) {
       windowRole = 'call-bar';
+    } else if (senderWin && senderWin === cuaIndicatorWindow) {
+      windowRole = 'cua-indicator';
     } else if (senderWin) {
       for (const [aid, pw] of popoutWindows.entries()) {
         if (!pw.isDestroyed() && pw === senderWin) {
@@ -2761,20 +2933,122 @@ async function main(): Promise<void> {
   });
   secureIpc.handle(IPC.DESKTOP_MOUNT_MOVE, async (_event, pos: { x: number; y: number }) => {
     if (!desktopMountWindow || desktopMountWindow.isDestroyed()) return;
-    const area = getActiveDisplayWorkArea();
     const bounds = desktopMountWindow.getBounds();
-    const nx = Math.max(area.x, Math.min(area.x + area.width - bounds.width, Math.round(Number(pos?.x ?? bounds.x))));
-    const ny = Math.max(area.y, Math.min(area.y + area.height - bounds.height, Math.round(Number(pos?.y ?? bounds.y))));
-    desktopMountWindow.setPosition(nx, ny);
-    currentDesktopMountState = { ...currentDesktopMountState, x: nx, y: ny };
-    await runtimeSettingsStore.setDesktopMount({ x: nx, y: ny });
+    const rawX = Number(pos?.x ?? bounds.x);
+    const rawY = Number(pos?.y ?? bounds.y);
+    let area = getActiveDisplayWorkArea();
+    try {
+      area = screen.getDisplayNearestPoint({ x: Math.round(rawX), y: Math.round(rawY) }).workArea;
+    } catch {
+      area = getActiveDisplayWorkArea();
+    }
+    const clamped = clampOrbPosition(rawX, rawY, area, DESKTOP_MOUNT_COMPACT_SIZE);
+    desktopMountOrbAnchor = clamped;
+    desktopMountWindow.setBounds({
+      x: clamped.x,
+      y: clamped.y,
+      width: bounds.width,
+      height: bounds.height,
+    });
+    currentDesktopMountState = { ...currentDesktopMountState, x: clamped.x, y: clamped.y };
+    await runtimeSettingsStore.setDesktopMount({ x: clamped.x, y: clamped.y });
   });
-  secureIpc.handle(IPC.DESKTOP_MOUNT_RESIZE, (_event, size: { width: number; height: number }) => {
+  secureIpc.handle(
+    IPC.DESKTOP_MOUNT_RESIZE,
+    (_event, size: { width: number; height: number; focusable?: boolean }) => {
+      if (!desktopMountWindow || desktopMountWindow.isDestroyed()) return;
+      const bounds = desktopMountWindow.getBounds();
+      const anchor = desktopMountOrbAnchor ?? { x: bounds.x, y: bounds.y };
+      let area = getActiveDisplayWorkArea();
+      try {
+        area = screen.getDisplayNearestPoint({
+          x: Math.round(anchor.x + DESKTOP_MOUNT_COMPACT_SIZE / 2),
+          y: Math.round(anchor.y + DESKTOP_MOUNT_COMPACT_SIZE / 2),
+        }).workArea;
+      } catch {
+        area = getActiveDisplayWorkArea();
+      }
+      const next = computeAnchoredMountBounds(
+        anchor,
+        { width: Number(size?.width ?? bounds.width), height: Number(size?.height ?? bounds.height) },
+        area,
+        DESKTOP_MOUNT_COMPACT_SIZE,
+      );
+      desktopMountOrbAnchor = { x: next.orbX, y: next.orbY };
+      desktopMountWindow.setBounds({
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height,
+      });
+      if (size?.focusable === true) {
+        desktopMountMenuOpen = true;
+        desktopMountWindow.setFocusable(true);
+        desktopMountWindow.show();
+        desktopMountWindow.focus();
+      } else if (size?.focusable === false) {
+        desktopMountMenuOpen = false;
+        if (desktopMountWindow.isFocused()) {
+          desktopMountWindow.blur();
+        }
+      }
+      return {
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height,
+        horizontalAlign: next.horizontalAlign,
+        verticalAlign: next.verticalAlign,
+      };
+    },
+  );
+  secureIpc.handle(IPC.DESKTOP_MOUNT_DRAG_START, () => {
     if (!desktopMountWindow || desktopMountWindow.isDestroyed()) return;
+    desktopMountWindow.setIgnoreMouseEvents(false);
+    const cur = screen.getCursorScreenPoint();
     const bounds = desktopMountWindow.getBounds();
-    const width = Math.max(72, Math.min(320, Math.round(Number(size?.width ?? bounds.width))));
-    const height = Math.max(72, Math.min(360, Math.round(Number(size?.height ?? bounds.height))));
-    desktopMountWindow.setSize(width, height);
+    const startOrb = desktopMountOrbAnchor ?? { x: bounds.x, y: bounds.y };
+    desktopMountDragSession = {
+      startCursorX: cur.x,
+      startCursorY: cur.y,
+      startOrbX: startOrb.x,
+      startOrbY: startOrb.y,
+    };
+    return startOrb;
+  });
+  secureIpc.on(IPC.DESKTOP_MOUNT_DRAG_MOVE, () => {
+    if (!desktopMountDragSession || !desktopMountWindow || desktopMountWindow.isDestroyed()) return;
+    const cur = screen.getCursorScreenPoint();
+    const rawX = desktopMountDragSession.startOrbX + (cur.x - desktopMountDragSession.startCursorX);
+    const rawY = desktopMountDragSession.startOrbY + (cur.y - desktopMountDragSession.startCursorY);
+    let area = getActiveDisplayWorkArea();
+    try {
+      area = screen.getDisplayNearestPoint(cur).workArea;
+    } catch {
+      area = getActiveDisplayWorkArea();
+    }
+    const clamped = clampOrbPosition(rawX, rawY, area, DESKTOP_MOUNT_COMPACT_SIZE);
+    desktopMountOrbAnchor = clamped;
+    if (process.platform === 'win32') {
+      desktopMountWindow.setBounds({
+        x: clamped.x,
+        y: clamped.y,
+        width: DESKTOP_MOUNT_COMPACT_SIZE,
+        height: DESKTOP_MOUNT_COMPACT_SIZE,
+      });
+    } else {
+      desktopMountWindow.setPosition(clamped.x, clamped.y, false);
+    }
+  });
+  secureIpc.handle(IPC.DESKTOP_MOUNT_DRAG_END, async (_event, persist?: boolean) => {
+    desktopMountDragSession = null;
+    if (!desktopMountOrbAnchor) return;
+    const anchor = { ...desktopMountOrbAnchor };
+    if (persist !== false) {
+      currentDesktopMountState = { ...currentDesktopMountState, x: anchor.x, y: anchor.y };
+      await runtimeSettingsStore.setDesktopMount({ x: anchor.x, y: anchor.y });
+    }
+    return anchor;
   });
   secureIpc.handle(IPC.DESKTOP_MOUNT_SET_AGENT, async (_event, agentId: string) => {
     const clean = String(agentId ?? '').trim();
@@ -2784,21 +3058,77 @@ async function main(): Promise<void> {
     return { ...currentDesktopMountState };
   });
 
-  // Top floating CallBar
+  // Floating voice call capsule (CallBar)
   secureIpc.handle(IPC.CALL_BAR_GET, () => ({ ...currentCallBarState }));
   secureIpc.handle(IPC.CALL_BAR_SHOW, async (_event, patch?: Record<string, unknown>) => {
     const win = await ensureCallBarWindow();
+    const wasVisible = win.isVisible();
     currentCallBarState = { ...currentCallBarState, ...(patch ?? {}), visible: true };
-    if (typeof win.showInactive === 'function') win.showInactive();
-    else win.show();
+    if (!wasVisible) {
+      let area = getActiveDisplayWorkArea();
+      if (callBarAnchor) {
+        try {
+          area = screen.getDisplayNearestPoint({
+            x: Math.round(callBarAnchor.x + CALL_BAR_WIDTH / 2),
+            y: Math.round(callBarAnchor.y + CALL_BAR_COMPACT_HEIGHT / 2),
+          }).workArea;
+        } catch {
+          area = getActiveDisplayWorkArea();
+        }
+      }
+      const clamped = clampCallBarPosition(
+        callBarAnchor?.x,
+        callBarAnchor?.y,
+        area,
+        CALL_BAR_WIDTH,
+        CALL_BAR_COMPACT_HEIGHT,
+      );
+      callBarAnchor = clamped;
+      callBarVerticalAlign = 'top';
+      win.setBounds({
+        x: clamped.x,
+        y: clamped.y,
+        width: CALL_BAR_WIDTH,
+        height: CALL_BAR_COMPACT_HEIGHT,
+      });
+      if (typeof win.showInactive === 'function') win.showInactive();
+      else win.show();
+    }
     broadcastCallBarState();
     return { ...currentCallBarState };
   });
   secureIpc.handle(IPC.CALL_BAR_HIDE, () => {
     if (callBarWindow && !callBarWindow.isDestroyed()) {
+      callBarDragSession = null;
+      if (callBarWindow.isFocused()) {
+        callBarWindow.blur();
+      }
+      callBarWindow.setFocusable(false);
+      const area = getActiveDisplayWorkArea();
+      const clamped = clampCallBarPosition(
+        callBarAnchor?.x,
+        callBarAnchor?.y,
+        area,
+        CALL_BAR_WIDTH,
+        CALL_BAR_COMPACT_HEIGHT,
+      );
+      callBarAnchor = clamped;
+      callBarVerticalAlign = 'top';
+      callBarWindow.setBounds({
+        x: clamped.x,
+        y: clamped.y,
+        width: CALL_BAR_WIDTH,
+        height: CALL_BAR_COMPACT_HEIGHT,
+      });
       callBarWindow.hide();
     }
-    currentCallBarState = { ...currentCallBarState, visible: false };
+    currentCallBarState = {
+      ...currentCallBarState,
+      visible: false,
+      transcript: undefined,
+      streamingText: undefined,
+      caption: undefined,
+    };
     broadcastCallBarState();
     return { ...currentCallBarState };
   });
@@ -2812,12 +3142,144 @@ async function main(): Promise<void> {
       callBarWindow.setIgnoreMouseEvents(!interactive, { forward: true });
     }
   });
+  secureIpc.handle(
+    IPC.CALL_BAR_RESIZE,
+    (_event, payload?: { width?: number; height?: number; focusable?: boolean }) => {
+      if (!callBarWindow || callBarWindow.isDestroyed()) return;
+      const bounds = callBarWindow.getBounds();
+      const anchor = callBarAnchor ?? { x: bounds.x, y: bounds.y };
+      let area = getActiveDisplayWorkArea();
+      try {
+        area = screen.getDisplayNearestPoint({
+          x: Math.round(anchor.x + CALL_BAR_WIDTH / 2),
+          y: Math.round(anchor.y + CALL_BAR_COMPACT_HEIGHT / 2),
+        }).workArea;
+      } catch {
+        area = getActiveDisplayWorkArea();
+      }
+      const next = computeAnchoredCallBarBounds(
+        anchor,
+        {
+          width: Number(payload?.width ?? bounds.width),
+          height: Number(payload?.height ?? bounds.height),
+        },
+        area,
+        CALL_BAR_COMPACT_HEIGHT,
+      );
+      callBarAnchor = { x: next.anchorX, y: next.anchorY };
+      callBarVerticalAlign = next.verticalAlign;
+      callBarWindow.setBounds({
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height,
+      });
+      if (payload?.focusable === true) {
+        callBarWindow.setIgnoreMouseEvents(false);
+        callBarWindow.setFocusable(true);
+        callBarWindow.show();
+        callBarWindow.focus();
+      } else if (payload?.focusable === false) {
+        if (callBarWindow.isFocused()) {
+          callBarWindow.blur();
+        }
+        callBarWindow.setFocusable(false);
+      }
+      return {
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height,
+        verticalAlign: next.verticalAlign,
+      };
+    },
+  );
+  secureIpc.handle(IPC.CALL_BAR_DRAG_START, () => {
+    if (!callBarWindow || callBarWindow.isDestroyed()) return;
+    callBarWindow.setIgnoreMouseEvents(false);
+    const cur = screen.getCursorScreenPoint();
+    const bounds = callBarWindow.getBounds();
+    callBarDragSession = {
+      startCursorX: cur.x,
+      startCursorY: cur.y,
+      startWinX: bounds.x,
+      startWinY: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      verticalAlign: callBarVerticalAlign,
+    };
+    return callBarAnchor ?? { x: bounds.x, y: bounds.y };
+  });
+  secureIpc.on(IPC.CALL_BAR_DRAG_MOVE, () => {
+    if (!callBarDragSession || !callBarWindow || callBarWindow.isDestroyed()) return;
+    const cur = screen.getCursorScreenPoint();
+    const rawX = callBarDragSession.startWinX + (cur.x - callBarDragSession.startCursorX);
+    const rawY = callBarDragSession.startWinY + (cur.y - callBarDragSession.startCursorY);
+    let area = getActiveDisplayWorkArea();
+    try {
+      area = screen.getDisplayNearestPoint(cur).workArea;
+    } catch {
+      area = getActiveDisplayWorkArea();
+    }
+    const clamped = clampCallBarPosition(
+      rawX,
+      rawY,
+      area,
+      callBarDragSession.width,
+      callBarDragSession.height,
+    );
+    callBarAnchor = {
+      x: clamped.x,
+      y:
+        callBarDragSession.verticalAlign === 'bottom'
+          ? clamped.y + callBarDragSession.height - CALL_BAR_COMPACT_HEIGHT
+          : clamped.y,
+    };
+    if (process.platform === 'win32') {
+      callBarWindow.setBounds({
+        x: clamped.x,
+        y: clamped.y,
+        width: callBarDragSession.width,
+        height: callBarDragSession.height,
+      });
+    } else {
+      callBarWindow.setPosition(clamped.x, clamped.y, false);
+    }
+  });
+  secureIpc.handle(IPC.CALL_BAR_DRAG_END, () => {
+    callBarDragSession = null;
+    return callBarAnchor ?? undefined;
+  });
+  secureIpc.handle(IPC.CALL_BAR_SEND_TEXT, (_event, rawText: string) => {
+    const text = String(rawText ?? '').trim();
+    if (!text) return false;
+    let delivered = false;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC.CALL_BAR_TEXT_EVENT, text);
+      delivered = true;
+    }
+    for (const popout of popoutWindows.values()) {
+      if (!popout.isDestroyed()) {
+        popout.webContents.send(IPC.CALL_BAR_TEXT_EVENT, text);
+        delivered = true;
+      }
+    }
+    return delivered;
+  });
   secureIpc.handle(IPC.CALL_BAR_ACTION, (_event, action: string) => {
     if (action === 'focus-chat') {
-      showAndFocusMainWindow();
+      if (callBarWindow && !callBarWindow.isDestroyed()) {
+        callBarWindow.webContents.send(IPC.CALL_BAR_ACTION_EVENT, 'focus-chat');
+      }
+      return;
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC.CALL_BAR_ACTION_EVENT, action);
+    }
+    for (const popout of popoutWindows.values()) {
+      if (!popout.isDestroyed()) {
+        popout.webContents.send(IPC.CALL_BAR_ACTION_EVENT, action);
+      }
     }
   });
 
@@ -2831,7 +3293,73 @@ async function main(): Promise<void> {
     liveVisionController.reset(callId ?? null);
   });
 
-  // Spotlight custom shortcut + cursor follow prefs
+  // Spotlight custom shortcut + cursor follow prefs + resize + drag
+  secureIpc.handle(IPC.SPOTLIGHT_RESIZE, (_event, size?: { width?: number; height?: number }) => {
+    const nextW = Math.max(420, Math.min(720, Math.round(Number(size?.width ?? spotlightWidth) || 640)));
+    const nextH = Math.max(120, Math.min(520, Math.round(Number(size?.height ?? spotlightHeight) || 172)));
+    spotlightWidth = nextW;
+    spotlightHeight = nextH;
+    if (!spotlightWindow || spotlightWindow.isDestroyed()) return;
+    const bounds = spotlightWindow.getBounds();
+    let area = getActiveDisplayWorkArea();
+    try {
+      area = screen.getDisplayNearestPoint({
+        x: Math.round(bounds.x + nextW / 2),
+        y: Math.round(bounds.y + 40),
+      }).workArea;
+    } catch {
+      area = getActiveDisplayWorkArea();
+    }
+    const x = Math.max(area.x, Math.min(area.x + Math.max(0, area.width - nextW), bounds.x));
+    const y = Math.max(area.y, Math.min(area.y + Math.max(0, area.height - nextH), bounds.y));
+    spotlightWindow.setBounds({ x, y, width: nextW, height: nextH });
+  });
+  secureIpc.handle(IPC.SPOTLIGHT_DRAG_START, () => {
+    if (!spotlightWindow || spotlightWindow.isDestroyed()) return;
+    const cur = screen.getCursorScreenPoint();
+    const bounds = spotlightWindow.getBounds();
+    spotlightDragSession = {
+      startCursorX: cur.x,
+      startCursorY: cur.y,
+      startWinX: bounds.x,
+      startWinY: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+    };
+    return { x: bounds.x, y: bounds.y };
+  });
+  secureIpc.on(IPC.SPOTLIGHT_DRAG_MOVE, () => {
+    if (!spotlightDragSession || !spotlightWindow || spotlightWindow.isDestroyed()) return;
+    const cur = screen.getCursorScreenPoint();
+    const rawX = spotlightDragSession.startWinX + (cur.x - spotlightDragSession.startCursorX);
+    const rawY = spotlightDragSession.startWinY + (cur.y - spotlightDragSession.startCursorY);
+    let area = getActiveDisplayWorkArea();
+    try {
+      area = screen.getDisplayNearestPoint(cur).workArea;
+    } catch {
+      area = getActiveDisplayWorkArea();
+    }
+    const clamped = clampSpotlightDragPosition(
+      rawX,
+      rawY,
+      spotlightDragSession.width,
+      spotlightDragSession.height,
+      area,
+    );
+    if (process.platform === 'win32') {
+      spotlightWindow.setBounds({
+        x: clamped.x,
+        y: clamped.y,
+        width: spotlightDragSession.width,
+        height: spotlightDragSession.height,
+      });
+    } else {
+      spotlightWindow.setPosition(clamped.x, clamped.y, false);
+    }
+  });
+  secureIpc.handle(IPC.SPOTLIGHT_DRAG_END, () => {
+    spotlightDragSession = null;
+  });
   secureIpc.handle(IPC.SPOTLIGHT_GET_PREFS, async () => {
     const wayland = await probeWaylandGlobalShortcutsPortal(currentSpotlightShortcut);
     return {
@@ -3042,7 +3570,8 @@ async function main(): Promise<void> {
   secureIpc.handle(IPC.LOCAL_TOOL_CLEAR_APPROVALS, () => localPermissions.clearApprovals());
   secureIpc.handle(IPC.LOCAL_TOOL_LIST_STANDING_GRANTS, () => localPermissions.listStandingGrants());
 
-  secureIpc.handle(IPC.PLUGINS_LIST, () => [cuaDriver.listPluginDescriptor(), ...pluginHost.listPublic()]);
+  // Built-in computer control is no longer listed inside PLUGINS_LIST.
+  secureIpc.handle(IPC.PLUGINS_LIST, () => pluginHost.listPublic());
   secureIpc.handleValidatedTuple(
     IPC.PLUGINS_CALL_TOOL,
     IPC_ARG_SCHEMAS[IPC.PLUGINS_CALL_TOOL],

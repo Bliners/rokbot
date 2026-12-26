@@ -67,8 +67,10 @@ const powerResumeListeners = new Set<() => void>();
 const cuaStatusListeners = new Set<(s: CuaDriverSnapshot) => void>();
 const workbenchEventListeners = new Set<(e: unknown) => void>();
 const desktopMountListeners = new Set<(s: DesktopMountState) => void>();
+const desktopMountDismissMenuListeners = new Set<() => void>();
 const callBarStateListeners = new Set<(s: DesktopCallBarState) => void>();
 const callBarActionListeners = new Set<(a: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision') => void>();
+const callBarTextListeners = new Set<(text: string) => void>();
 
 // Play notification sounds (built-in WAV base64 or custom audio data URL) in the renderer context.
 let sharedAudioCtx: AudioContext | null = null;
@@ -178,6 +180,10 @@ ipcRenderer.on(IPC.DESKTOP_MOUNT_STATE_CHANGED, (_event, state: DesktopMountStat
   for (const cb of desktopMountListeners) cb(state);
 });
 
+ipcRenderer.on(IPC.DESKTOP_MOUNT_DISMISS_MENU, () => {
+  for (const cb of desktopMountDismissMenuListeners) cb();
+});
+
 ipcRenderer.on(IPC.CALL_BAR_STATE_CHANGED, (_event, state: DesktopCallBarState) => {
   for (const cb of callBarStateListeners) cb(state);
 });
@@ -188,6 +194,10 @@ ipcRenderer.on(
     for (const cb of callBarActionListeners) cb(action);
   },
 );
+
+ipcRenderer.on(IPC.CALL_BAR_TEXT_EVENT, (_event, text: string) => {
+  for (const cb of callBarTextListeners) cb(text);
+});
 
 ipcRenderer.on(IPC.NOTIFY_SOUND_RENDERER_PLAY, (_event, payload: string) => {
   void playEncodedAudio(payload).catch(() => {});
@@ -538,9 +548,15 @@ const bridge: RokBotDesktopBridge = {
     hide: () => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_HIDE),
     setIgnoreMouse: (ignore) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_SET_IGNORE_MOUSE, Boolean(ignore)),
     move: (x, y) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_MOVE, { x, y }),
-    resize: (width, height) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_RESIZE, { width, height }),
+    resize: (width, height, opts) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_RESIZE, { width, height, ...(opts ?? {}) }),
+    dragStart: () => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_DRAG_START),
+    dragMove: () => {
+      ipcRenderer.send(IPC.DESKTOP_MOUNT_DRAG_MOVE);
+    },
+    dragEnd: (persist) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_DRAG_END, persist),
     setAgent: (agentId) => ipcRenderer.invoke(IPC.DESKTOP_MOUNT_SET_AGENT, agentId),
     onStateChanged: (cb) => addListener(desktopMountListeners, cb),
+    onDismissMenu: (cb) => addListener(desktopMountDismissMenuListeners, cb),
   },
 
   callBar: {
@@ -549,6 +565,14 @@ const bridge: RokBotDesktopBridge = {
     hide: () => ipcRenderer.invoke(IPC.CALL_BAR_HIDE),
     updateState: (patch) => ipcRenderer.invoke(IPC.CALL_BAR_UPDATE_STATE, patch),
     setInteractive: (interactive) => ipcRenderer.invoke(IPC.CALL_BAR_SET_INTERACTIVE, Boolean(interactive)),
+    resize: (width, height, opts) => ipcRenderer.invoke(IPC.CALL_BAR_RESIZE, { width, height, ...(opts ?? {}) }),
+    dragStart: () => ipcRenderer.invoke(IPC.CALL_BAR_DRAG_START),
+    dragMove: () => {
+      ipcRenderer.send(IPC.CALL_BAR_DRAG_MOVE);
+    },
+    dragEnd: () => ipcRenderer.invoke(IPC.CALL_BAR_DRAG_END),
+    sendText: (text) => ipcRenderer.invoke(IPC.CALL_BAR_SEND_TEXT, text),
+    onTextInput: (cb) => addListener(callBarTextListeners, cb),
     sendAction: (action) => ipcRenderer.invoke(IPC.CALL_BAR_ACTION, action),
     onStateChanged: (cb) => addListener(callBarStateListeners, cb),
     onAction: (cb) => addListener(callBarActionListeners, cb),
@@ -562,6 +586,12 @@ const bridge: RokBotDesktopBridge = {
   spotlight: {
     getPrefs: () => ipcRenderer.invoke(IPC.SPOTLIGHT_GET_PREFS),
     setPrefs: (patch) => ipcRenderer.invoke(IPC.SPOTLIGHT_SET_PREFS, patch),
+    resize: (width, height) => ipcRenderer.invoke(IPC.SPOTLIGHT_RESIZE, { width, height }),
+    dragStart: () => ipcRenderer.invoke(IPC.SPOTLIGHT_DRAG_START),
+    dragMove: () => {
+      ipcRenderer.send(IPC.SPOTLIGHT_DRAG_MOVE);
+    },
+    dragEnd: () => ipcRenderer.invoke(IPC.SPOTLIGHT_DRAG_END),
   },
 
   sharedBrowser: {

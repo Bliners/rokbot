@@ -902,6 +902,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '<td>' + switchHtml('', Boolean(c.cuaEnabled), 'data-toggle-comp-cua="' + esc(c.id) + '"') + '</td>' +
         '<td>' + dispCount + ' ' + t('块屏幕', 'display(s)') + '</td>' +
         '<td><div class="row" style="gap:6px">' +
+        (c.connected ? '<button type="button" class="btn btn-danger btn-xs" data-stop-comp-cua="' + esc(c.id) + '">' + t('急停', 'Stop') + '</button>' : '') +
         '<button type="button" class="btn btn-secondary btn-xs" data-rename-comp="' + esc(c.id) + '">' + t('重命名', 'Rename') + '</button>' +
         '<button type="button" class="btn btn-danger btn-xs" data-del-comp="' + esc(c.id) + '">' + t('移除', 'Remove') + '</button>' +
         '</div></td>' +
@@ -1126,6 +1127,19 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         try {
           await api('/computers/' + encodeURIComponent(cid), { method: 'PATCH', body: JSON.stringify({ cuaEnabled: checked }) });
           toast(checked ? t('节点 CUA 已开启', 'Node CUA enabled') : t('节点 CUA 已暂停', 'Node CUA disabled'), 'success');
+          await loadExecution();
+          renderPartial();
+        } catch (e) { toast(e.message, 'danger'); }
+      };
+    }
+
+    var compStopBtns = document.querySelectorAll('[data-stop-comp-cua]');
+    for (var cs = 0; cs < compStopBtns.length; cs++) {
+      compStopBtns[cs].onclick = async function () {
+        var cid = this.getAttribute('data-stop-comp-cua');
+        try {
+          await api('/computers/' + encodeURIComponent(cid) + '/cua/stop', { method: 'POST', body: JSON.stringify({ reason: 'Admin UI emergency stop' }) });
+          toast(t('已发送紧急停止指令', 'Emergency stop sent'), 'success');
           await loadExecution();
           renderPartial();
         } catch (e) { toast(e.message, 'danger'); }

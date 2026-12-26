@@ -551,9 +551,6 @@ export const CONNECTOR_CATALOG: CatalogEntry[] = [
     ],
   },
 
-  /* ---------------------- Built-in Desktop CUA Metadata ---------------------- */
-  CUA_DRIVER_CATALOG_ITEM,
-
   /* ---------------------- Office (11) ---------------------- */
   oauthEntry(
     'gmail',

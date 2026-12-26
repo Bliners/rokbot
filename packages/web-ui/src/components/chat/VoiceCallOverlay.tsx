@@ -42,7 +42,7 @@ import {
   playVoiceChime,
   resampleFloat32To24kHz,
 } from '@/lib/voice-audio';
-import { useChatStore } from '@/stores/chat-store';
+import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { getDesktopBridge } from '@/transport/desktop-bridge';
@@ -1480,7 +1480,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     }
   }, [cancellingTask]);
 
-  // Sync live call state to Desktop top floating CallBar
+  const sendVoiceTextRef = useRef<(text: string) => boolean>(() => false);
+
+  // Sync live call state to Desktop floating CallBar
   useEffect(() => {
     const callBar = getDesktopBridge()?.callBar;
     if (!callBar || !agentId || !agent) return;
@@ -1495,13 +1497,30 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     const captionText =
       streamingBotLine ||
       (transcriptLines.length > 0 ? transcriptLines[transcriptLines.length - 1]?.text : undefined);
+    const agentMeta = agent as {
+      avatarColor?: string;
+      avatarShape?: string;
+      avatarStyle?: string;
+      avatarUrl?: string;
+    };
     void callBar
       .show({
         agentId,
         agentName: agent.name,
+        avatarColor: agentMeta.avatarColor,
+        avatarShape: agentMeta.avatarShape,
+        avatarStyle: agentMeta.avatarStyle,
+        avatarUrl: agentMeta.avatarUrl,
         phase: mappedPhase,
         activity,
         caption: captionText,
+        transcript: transcriptLines.slice(-30).map((l) => ({
+          id: l.id,
+          role: l.role,
+          text: l.text,
+          timestampMs: l.timestampMs,
+        })),
+        streamingText: streamingBotLine || undefined,
         muted,
         screenVisionEnabled,
         elapsedSec,
@@ -1517,7 +1536,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   useEffect(() => {
     const callBar = getDesktopBridge()?.callBar;
     if (!callBar || !agentId) return;
-    return callBar.onAction((action) => {
+    const unsubAction = callBar.onAction((action) => {
       if (action === 'toggle-mute') {
         const next = !mutedRef.current;
         setMuted(next);
@@ -1544,6 +1563,13 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         setVoiceCallAgentId(null);
       }
     });
+    const unsubText = callBar.onTextInput?.((text) => {
+      sendVoiceTextRef.current(text);
+    });
+    return () => {
+      unsubAction();
+      unsubText?.();
+    };
   }, [agentId, setVoiceCallAgentId, toggleScreenVision]);
 
   if (!agentId || !agent) return null;
@@ -1653,11 +1679,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       .catch(() => undefined);
   };
 
-  const handleSendVoiceText = (e: React.FormEvent) => {
-    e.preventDefault();
-    const text = liveInput.trim();
-    if (!text) return;
-    setLiveInput('');
+  const sendVoiceText = (rawText: string): boolean => {
+    const text = rawText.trim();
+    if (!text) return false;
     triggerBargeIn();
     setTranscriptLines((prev) => [
       ...prev.slice(-29),
@@ -1679,13 +1703,30 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           }),
         );
         ws.send(JSON.stringify({ type: 'response.create' }));
-        return;
+        return true;
       } catch {
         // fall back below
       }
     }
 
+    if (agentId) {
+      void api
+        .sendPrompt({ agentId, prompt: text, clientNonce: generateNonce() })
+        .catch(() => undefined);
+      return true;
+    }
+
     pushToast(bi('语音连接尚未就绪，请稍候重试', 'Voice connection is not ready yet', lang), 'warning');
+    return false;
+  };
+  sendVoiceTextRef.current = sendVoiceText;
+
+  const handleSendVoiceText = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = liveInput.trim();
+    if (!text) return;
+    setLiveInput('');
+    sendVoiceText(text);
   };
 
   const statusText =

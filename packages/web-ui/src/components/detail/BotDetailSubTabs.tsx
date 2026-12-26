@@ -2572,13 +2572,12 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 };
 
 const CUA_TOOLS: ReadonlyArray<{ id: string; zh: string; en: string; mutating?: boolean }> = [
-  { id: 'cua_screenshot', zh: '屏幕截图', en: 'Screenshot' },
-  { id: 'cua_ui_tree', zh: '读取 UI 树', en: 'Inspect UI Tree' },
-  { id: 'cua_click', zh: '鼠标点击', en: 'Pointer Click', mutating: true },
-  { id: 'cua_type_text', zh: '键盘输入', en: 'Type Text', mutating: true },
-  { id: 'cua_hotkey', zh: '快捷键组合', en: 'Hotkey Combo', mutating: true },
-  { id: 'cua_launch_app', zh: '启动应用', en: 'Launch App', mutating: true },
-  { id: 'cua_clipboard_write', zh: '写入剪贴板', en: 'Clipboard Write', mutating: true },
+  { id: 'computer_observe', zh: '屏幕观测与 UI 树', en: 'Observe & UI Tree' },
+  { id: 'computer_zoom', zh: '区域放大检查', en: 'Zoom Region' },
+  { id: 'computer_act', zh: '执行/批量动作', en: 'Act / Batch Actions', mutating: true },
+  { id: 'computer_window', zh: '窗口、应用与剪贴板', en: 'Windows, Apps & Clipboard', mutating: true },
+  { id: 'computer_displays', zh: '查询显示器拓扑', en: 'List Displays' },
+  { id: 'computer_permissions', zh: '查询系统权限', en: 'Check Permissions' },
 ];
 
 export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
@@ -2593,6 +2592,7 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     () => getBotDetailCacheValue<InstalledConnector[]>(detailCacheKeys.connectors()) ?? [],
   );
   const [expandedConnectors, setExpandedConnectors] = useState<Record<string, boolean>>({
+    computer: true,
     'cua-driver': true,
   });
 
@@ -2658,17 +2658,17 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     });
   };
 
-  const connectorIds = ['cua-driver', ...connectors.map((c) => c.id)];
+  const connectorIds = ['computer', ...connectors.map((c) => c.id).filter((id) => id !== 'computer' && id !== 'cua-driver')];
 
   return (
     <div data-testid="detail-tools-tab" className="space-y-3">
       <div className="p-3.5 rounded-[16px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
         <div>
           <div className="text-[13.5px] font-semibold">
-            {bi('连接器与桌面 CUA', 'Connectors & CUA', lang)}
+            {bi('连接器与内置电脑控制', 'Connectors & Computer Control', lang)}
           </div>
           <div className="text-[11.5px] text-[var(--rok-text-muted)]">
-            {bi('管理应用授权与图形驱动', 'Manage apps & GUI driver', lang)}
+            {bi('管理应用授权与原生桌面操控权限', 'Manage apps & native desktop control', lang)}
           </div>
         </div>
         <button
@@ -2709,11 +2709,13 @@ export const BotToolsSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
           <div className="divide-y divide-[var(--rok-border-subtle)]">
             {connectorIds.map((cid) => {
-              const lvl = botPerms.connectors[cid] ?? botPerms.defaultLevel;
-              const isCua = cid === 'cua-driver';
+              const isCua = cid === 'computer' || cid === 'cua-driver';
+              const lvl = isCua
+                ? (botPerms.connectors['computer'] ?? botPerms.connectors['cua-driver'] ?? botPerms.defaultLevel)
+                : (botPerms.connectors[cid] ?? botPerms.defaultLevel);
               const connObj = connectors.find((c) => c.id === cid);
               const friendlyName = isCua
-                ? bi('桌面图形操控 (CUA)', 'Desktop GUI Control (CUA)', lang)
+                ? bi('内置电脑控制 (Native CUA)', 'Native Computer Control (CUA)', lang)
                 : connObj?.name || cid;
               const extraTools = Object.keys(botPerms.tools ?? {}).filter(
                 (t) => !isCua && t.startsWith(`${cid}:`),

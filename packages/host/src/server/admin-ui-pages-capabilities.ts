@@ -7374,6 +7374,11 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       state.connectorCatalog = Object.keys(byId).map(function (k) { return byId[k]; });
     }
     state.computers = res[2].computers || res[2].boxes || [];
+    if (typeof res[2].computerControlEnabled === 'boolean') {
+      state.computerControlEnabled = res[2].computerControlEnabled;
+    } else if (typeof res[2].cuaPluginEnabled === 'boolean') {
+      state.computerControlEnabled = res[2].cuaPluginEnabled;
+    }
   }
 
   async function loadPlugins() {
@@ -7655,8 +7660,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       installedById[c.catalogId || c.id] = c;
       installedById[c.id] = c;
     });
-    var cuaConn = installedById['cua-driver'];
-    var cuaEnabled = cuaConn ? cuaConn.enabled !== false : true;
+    var cuaEnabled = state.computerControlEnabled !== undefined ? Boolean(state.computerControlEnabled) : true;
     var computers = state.computers || [];
 
     var filterPills = CATEGORY_LABELS.map(function (cat) {
@@ -7683,15 +7687,15 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         renderBrandLogoTile('cua-driver', 'CUA', 'lg') +
         '<div>' +
         '<div class="row" style="gap:8px">' +
-        '<strong style="font-size:16px">' + esc(t('CUA 图形驱动 (cua-driver)', 'CUA GUI Driver (cua-driver)')) + '</strong>' +
+        '<strong style="font-size:16px">' + esc(t('原生电脑控制 (Native CUA)', 'Native Computer Control (CUA)')) + '</strong>' +
         '<span class="badge ' + (cuaEnabled ? 'badge-success' : '') + '">' + esc(cuaEnabled ? t('已启用', 'Enabled') : t('已暂停', 'Paused')) + '</span>' +
         '<span class="badge badge-info">' + computers.length + esc(t(' 台在线桌面', ' Desktop(s)')) + '</span>' +
         '</div>' +
         '<p style="margin:6px 0 10px;font-size:13px;color:var(--text-secondary)">' +
-        esc(t('原生跨平台桌面视觉与键鼠驱动，支持屏幕截图、UI 树识别、点击输入、快捷键与窗口管理。', 'Native desktop vision & input driver supporting screenshots, UI tree inspection, clicks, hotkeys & window control.')) +
+        esc(t('内置原生跨平台桌面控制（非插件），支持 computer_observe / zoom / act（批量动作与 0–999 归一化坐标）、AX 树与急停。', 'Built-in native cross-platform computer control (not a plugin) with computer_observe / zoom / act, AX tree & emergency stop.')) +
         '</p>' +
         '<div class="tool-chips">' +
-        ['cua_displays', 'cua_list_windows', 'cua_screenshot', 'cua_click', 'cua_type_text', 'cua_hotkey', 'cua_scroll'].map(function (fn) {
+        ['computer_observe', 'computer_zoom', 'computer_act', 'computer_window', 'computer_displays', 'computer_permissions'].map(function (fn) {
           return '<span class="tool-chip">' + esc(fn) + '</span>';
         }).join('') +
         '</div>' +
@@ -8119,8 +8123,9 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var cuaSw = document.getElementById('cuaDriverSwitch');
     if (cuaSw) cuaSw.onchange = async function () {
       try {
-        await api('/connectors', { method: 'POST', body: JSON.stringify({ id: 'cua-driver', catalogId: 'cua-driver', name: 'CUA GUI Driver', kind: 'builtin', category: 'local', enabled: this.checked }) });
-        toast(this.checked ? t('CUA 驱动已启用', 'CUA driver enabled') : t('CUA 驱动已暂停', 'CUA driver paused'), 'success');
+        await api('/computers/cua/settings', { method: 'PATCH', body: JSON.stringify({ enabled: this.checked }) });
+        state.computerControlEnabled = this.checked;
+        toast(this.checked ? t('原生电脑控制已启用', 'Computer control enabled') : t('原生电脑控制已暂停', 'Computer control paused'), 'success');
         await loadConnectors();
         render();
       } catch (e) { toast(e.message, 'danger'); }
@@ -8129,8 +8134,15 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var testCua = document.getElementById('testCuaBtn');
     if (testCua) testCua.onclick = async function () {
       try {
-        var res = await api('/connectors/cua-driver/test', { method: 'POST', body: '{}' }).catch(function () { return localApi('/computers'); });
-        toast(t('CUA 图形驱动状态正常', 'CUA Driver healthy') + (res.computers ? (' (' + res.computers.length + ' nodes)') : ''), 'success');
+        var comps = state.computers || [];
+        var target = comps.find(function (c) { return c.connected && c.cuaEnabled; }) || comps[0];
+        if (!target) {
+          var list = await localApi('/computers');
+          toast(t('电脑控制就绪', 'Computer control ready') + ' (' + ((list.computers || []).length) + ' nodes)', 'success');
+          return;
+        }
+        await api('/computers/' + encodeURIComponent(target.id) + '/cua', { method: 'POST', body: JSON.stringify({ action: 'computer_observe' }) });
+        toast(t('电脑观测测试成功', 'Computer observe succeeded') + ' (' + target.label + ')', 'success');
       } catch (e) { toast(e.message, 'danger'); }
     };
 

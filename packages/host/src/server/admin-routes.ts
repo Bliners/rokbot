@@ -1914,7 +1914,7 @@ export async function handleAdminApi(
       connectorsSummary: {
         total: installedConns.length,
         connected: installedConns.filter((c) => c.status === 'connected').length,
-        cuaEnabled: deps.cuaRelay.isCuaPluginEnabled(),
+        cuaEnabled: deps.cuaRelay.isComputerControlEnabled(),
       },
       devicesCount: deps.db.countActiveDevices(),
       onlineDevicesCount: ovOnlineCount,
@@ -3860,7 +3860,7 @@ export async function handleAdminApi(
   if (sub === '/plugins' && method === 'GET') {
     const rows = deps.db.db.prepare('SELECT * FROM plugins ORDER BY name ASC').all() as Record<string, unknown>[];
     const plugins = rows
-      .filter((r) => !isMcpConnectorId(deps, String(r.id)))
+      .filter((r) => String(r.id) !== 'cua-driver' && !isMcpConnectorId(deps, String(r.id)))
       .map((r) => {
         let manifest: Record<string, unknown> | null = null;
         if (typeof r.manifest_json === 'string' && r.manifest_json.trim() && r.manifest_json !== '{}') {
@@ -5466,7 +5466,40 @@ export async function handleAdminApi(
   }
 
   if (sub === '/computers' && method === 'GET') {
-    sendJson(res, 200, { ok: true, computers: deps.cuaRelay.listComputers() });
+    const enabled = deps.cuaRelay.isComputerControlEnabled();
+    sendJson(res, 200, {
+      ok: true,
+      computerControlEnabled: enabled,
+      cuaPluginEnabled: enabled,
+      computers: deps.cuaRelay.listComputersWithHost(),
+    });
+    return true;
+  }
+
+  if (sub === '/computers/cua/settings' && (method === 'PATCH' || method === 'POST' || method === 'PUT')) {
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const enabled = body.enabled !== false;
+    deps.cuaRelay.setComputerControlEnabled(enabled);
+    sendJson(res, 200, { ok: true, enabled });
+    return true;
+  }
+
+  const adminCuaStopMatch = /^\/computers\/([^/]+)\/cua\/stop$/.exec(sub);
+  if (adminCuaStopMatch && method === 'POST') {
+    const compId = decodeURIComponent(adminCuaStopMatch[1]!);
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    sendJson(
+      res,
+      200,
+      deps.cuaRelay.emergencyStopComputer(compId, typeof body.reason === 'string' ? body.reason : undefined),
+    );
+    return true;
+  }
+
+  const adminCuaResetStopMatch = /^\/computers\/([^/]+)\/cua\/reset-stop$/.exec(sub);
+  if (adminCuaResetStopMatch && method === 'POST') {
+    const compId = decodeURIComponent(adminCuaResetStopMatch[1]!);
+    sendJson(res, 200, deps.cuaRelay.resetEmergencyStopComputer(compId));
     return true;
   }
 
@@ -5499,7 +5532,13 @@ export async function handleAdminApi(
     const compId = decodeURIComponent(adminCuaMatch[1]!);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const action = String(body.action ?? body.command ?? 'screenshot');
-    const result = await deps.cuaRelay.dispatchCommand(compId, action, body, typeof body.timeoutMs === 'number' ? body.timeoutMs : 15_000);
+    const result = await deps.cuaRelay.dispatchCommand(
+      compId,
+      action,
+      body,
+      typeof body.timeoutMs === 'number' ? body.timeoutMs : 15_000,
+      { role: 'admin' },
+    );
     sendJson(res, 200, result);
     return true;
   }

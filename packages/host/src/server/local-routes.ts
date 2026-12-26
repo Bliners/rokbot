@@ -17,6 +17,9 @@ import {
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthContext, type AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
+import { HOST_LOCAL_COMPUTER_ID } from '../box/host-cua-driver.js';
+import { detectHostGuiCapabilities } from '../box/host-os-drivers.js';
+import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ComposioGatewayManager } from '../connectors/composio.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { OAuthPkceManager } from '../connectors/oauth.js';
@@ -2309,6 +2312,80 @@ export async function handleLocalRoute(
   }
 
   /* ------------------------- 50. Computers & Desktop CUA Relay ------------------------- */
+  if ((pathname === '/local/computers/cua/settings' || pathname === '/local/computers/cua/toggle') && (method === 'PATCH' || method === 'POST' || method === 'PUT')) {
+    if (auth.user.role !== 'admin') {
+      throw forbidden('admin permission required');
+    }
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const enabled = body.enabled !== false;
+    deps.cuaRelay.setComputerControlEnabled(enabled);
+    sendJson(res, 200, { ok: true, enabled });
+    return true;
+  }
+
+  const cuaStopMatch = /^\/local\/computers\/([^/]+)\/cua\/stop$/.exec(pathname);
+  if (cuaStopMatch && method === 'POST') {
+    const compId = decodeURIComponent(cuaStopMatch[1]!);
+    if (compId === HOST_LOCAL_COMPUTER_ID && auth.user.role !== 'admin') {
+      throw forbidden('access denied to computer');
+    }
+    const comp = deps.cuaRelay.getComputer(compId);
+    if (!comp) throw notFound(`computer not found: ${compId}`);
+    if (auth.user.role !== 'admin' && comp.userId && comp.userId !== auth.user.id) {
+      throw forbidden('access denied to computer');
+    }
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const out = deps.cuaRelay.emergencyStopComputer(
+      compId,
+      typeof body.reason === 'string' ? body.reason : undefined,
+    );
+    sendJson(res, 200, out);
+    return true;
+  }
+
+  const cuaResetStopMatch = /^\/local\/computers\/([^/]+)\/cua\/reset-stop$/.exec(pathname);
+  if (cuaResetStopMatch && method === 'POST') {
+    const compId = decodeURIComponent(cuaResetStopMatch[1]!);
+    if (compId === HOST_LOCAL_COMPUTER_ID && auth.user.role !== 'admin') {
+      throw forbidden('access denied to computer');
+    }
+    const comp = deps.cuaRelay.getComputer(compId);
+    if (!comp) throw notFound(`computer not found: ${compId}`);
+    if (auth.user.role !== 'admin' && comp.userId && comp.userId !== auth.user.id) {
+      throw forbidden('access denied to computer');
+    }
+    sendJson(res, 200, deps.cuaRelay.resetEmergencyStopComputer(compId));
+    return true;
+  }
+
+  const localCompItemMatch = /^\/local\/computers\/([^/]+)$/.exec(pathname);
+  if (localCompItemMatch && (method === 'PATCH' || method === 'PUT')) {
+    const compId = decodeURIComponent(localCompItemMatch[1]!);
+    if (compId === HOST_LOCAL_COMPUTER_ID) {
+      if (auth.user.role !== 'admin') throw forbidden('access denied to computer');
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      if (typeof body.cuaEnabled === 'boolean') {
+        deps.cuaRelay.setComputerControlEnabled(body.cuaEnabled);
+      }
+      sendJson(res, 200, { ok: true, computer: deps.cuaRelay.getComputer(compId) });
+      return true;
+    }
+    const comp = deps.cuaRelay.getComputer(compId);
+    if (!comp) throw notFound(`computer not found: ${compId}`);
+    if (auth.user.role !== 'admin' && comp.userId && comp.userId !== auth.user.id) {
+      throw forbidden('access denied to computer');
+    }
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    const nextLabel = typeof body.label === 'string' && body.label.trim() ? body.label.trim() : comp.label;
+    const nextCuaEnabled = typeof body.cuaEnabled === 'boolean' ? (body.cuaEnabled ? 1 : 0) : comp.cuaEnabled ? 1 : 0;
+    const nextCuaReady = nextCuaEnabled ? (comp.connected ? 1 : 0) : 0;
+    deps.db.db
+      .prepare('UPDATE registered_computers SET label = ?, cua_enabled = ?, cua_ready = ? WHERE id = ?')
+      .run(nextLabel, nextCuaEnabled, nextCuaReady, compId);
+    sendJson(res, 200, { ok: true, computer: deps.cuaRelay.getComputer(compId) });
+    return true;
+  }
+
   if (pathname === '/local/computers/register' && method === 'POST') {
     const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
     const computer = deps.cuaRelay.registerComputer(
@@ -2367,6 +2444,9 @@ export async function handleLocalRoute(
   const cuaExecMatch = /^\/local\/computers\/([^/]+)\/cua$/.exec(pathname);
   if (cuaExecMatch && method === 'POST') {
     const compId = decodeURIComponent(cuaExecMatch[1]!);
+    if (compId === HOST_LOCAL_COMPUTER_ID && auth.user.role !== 'admin') {
+      throw forbidden('access denied to computer');
+    }
     const comp = deps.cuaRelay.getComputer(compId);
     if (!comp) throw notFound(`computer not found: ${compId}`);
     if (auth.user.role !== 'admin' && comp.userId && comp.userId !== auth.user.id) {
@@ -2375,54 +2455,85 @@ export async function handleLocalRoute(
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const action = String(body.action ?? body.command ?? 'screenshot');
     const timeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : 15_000;
-    const result = await deps.cuaRelay.dispatchCommand(compId, action, body, timeoutMs);
+    const result = await deps.cuaRelay.dispatchCommand(compId, action, body, timeoutMs, {
+      userId: auth.user.id,
+      role: auth.user.role,
+    });
     sendJson(res, 200, result);
     return true;
   }
 
   if (pathname === '/local/computers' && method === 'GET') {
     const endpoint = deps.boxManager.getDefaultEndpoint();
+    const isHostMode = deps.boxManager.getMode() === 'host';
     const settings = deps.db.getHostSettings(auth.user.id);
     const registered = deps.cuaRelay.listComputers(auth.user.id, auth.user.role);
 
-    let boxConnected = !endpoint;
-    let boxCuaReady = false;
-    let boxPlatform: string = process.platform;
-    if (endpoint) {
-      try {
-        const boxClient = deps.boxManager.getClientForAgent('main');
-        const h = boxClient ? await boxClient.health(Boolean(endpoint.token), 1500) : null;
-        boxConnected = Boolean(h?.ready);
-        const services = h?.services as { window?: { available?: boolean } } | undefined;
-        boxCuaReady = Boolean(services?.window?.available ?? h?.ready);
-        if (typeof h?.os === 'string') {
-          boxPlatform = typeof h.arch === 'string' ? `${h.os}/${h.arch}` : h.os;
-        }
-      } catch {
-        boxConnected = false;
-        boxCuaReady = false;
+    const extraComputers: Record<string, unknown>[] = [];
+    if (isHostMode) {
+      if (auth.user.role === 'admin') {
+        const hostCap = detectHostGuiCapabilities(deps.boxManager.getConfig().hostGuiEnabled);
+        extraComputers.push({
+          id: HOST_LOCAL_COMPUTER_ID,
+          label: `${os.hostname()} (Host)`,
+          hostname: os.hostname(),
+          connected: true,
+          online: true,
+          platform: `${process.platform}/${process.arch}`,
+          cuaEnabled: hostCap.available,
+          cuaReady: hostCap.available,
+          updatedAtMs: Date.now(),
+          capabilities: hostCap.available
+            ? ['cua', 'cua-v2', 'screen', 'input', 'accessibility', 'gui', 'exec', 'files']
+            : ['exec', 'files'],
+          tools: CUA_DRIVER_TOOLS,
+          localToolPermission: resolveLocalToolPermission(settings, HOST_LOCAL_COMPUTER_ID),
+        });
       }
+    } else {
+      let boxConnected = !endpoint;
+      let boxCuaReady = false;
+      let boxPlatform: string = process.platform;
+      if (endpoint) {
+        try {
+          const boxClient = deps.boxManager.getClientForAgent('main');
+          const h = boxClient ? await boxClient.health(Boolean(endpoint.token), 1500) : null;
+          boxConnected = Boolean(h?.ready);
+          const services = h?.services as { window?: { available?: boolean } } | undefined;
+          boxCuaReady = Boolean(services?.window?.available ?? h?.ready);
+          if (typeof h?.os === 'string') {
+            boxPlatform = typeof h.arch === 'string' ? `${h.os}/${h.arch}` : h.os;
+          }
+        } catch {
+          boxConnected = false;
+          boxCuaReady = false;
+        }
+      }
+      extraComputers.push({
+        id: endpoint ? 'boxd-primary' : 'local-virtual',
+        label: endpoint ? 'BoxD Execution Computer' : 'Local Host Computer',
+        connected: boxConnected,
+        platform: boxPlatform,
+        cuaEnabled: Boolean(endpoint),
+        cuaReady: boxCuaReady,
+        updatedAtMs: Date.now(),
+        capabilities: endpoint ? ['gui', 'exec', 'files', 'vnc'] : ['gui', 'exec'],
+        localToolPermission: settings.localToolPermission ?? 'ask',
+      });
     }
 
+    const computerControlEnabled = deps.cuaRelay.isComputerControlEnabled();
     sendJson(res, 200, {
       available: true,
-      cuaPluginEnabled: deps.cuaRelay.isCuaPluginEnabled(),
+      computerControlEnabled,
+      cuaPluginEnabled: computerControlEnabled,
+      hostLocalAvailable: auth.user.role === 'admin' ? deps.cuaRelay.isHostCuaAvailable() : false,
       computers: [
         ...registered.map((c) => ({
           ...c,
           localToolPermission: resolveLocalToolPermission(settings, c.id),
         })),
-        {
-          id: endpoint ? 'boxd-primary' : 'local-virtual',
-          label: endpoint ? 'BoxD Execution Computer' : 'Local Host Computer',
-          connected: boxConnected,
-          platform: boxPlatform,
-          cuaEnabled: Boolean(endpoint),
-          cuaReady: boxCuaReady,
-          updatedAtMs: Date.now(),
-          capabilities: endpoint ? ['gui', 'exec', 'files', 'vnc'] : ['gui', 'exec'],
-          localToolPermission: settings.localToolPermission ?? 'ask',
-        },
+        ...extraComputers,
       ],
     });
     return true;

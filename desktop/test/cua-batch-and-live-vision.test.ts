@@ -243,3 +243,49 @@ describe('Batch 1: AttachmentStagingManager', () => {
     }
   });
 });
+
+describe('Native CUA v2 Desktop Driver actions', () => {
+  it('supports cua_observe, cua_zoom (normalized), cua_act (intent + normalized), and remote emergency stop/reset', async () => {
+    const driver = new CuaDriver({
+      platform: 'darwin',
+      enabled: true,
+    });
+    const status = await driver.getStatus();
+    expect(status.mode).toBe('native');
+    expect(status.capabilities).toContain('cua-v2');
+
+    const obs = await driver.executeCommand('computer_observe', { includeUiTree: true });
+    expect(obs.ok).toBe(true);
+    expect(obs.screenshotBase64).toBeTruthy();
+    expect(obs.uiTree).toBeTruthy();
+
+    const zoom = await driver.executeCommand('computer_zoom', {
+      x: 500,
+      y: 500,
+      width: 200,
+      height: 200,
+      coordinateSpace: 'normalized',
+    });
+    expect(zoom.ok).toBe(true);
+    expect(zoom.cropBounds).toBeTruthy();
+
+    const act = await driver.executeCommand('computer_act', {
+      coordinateSpace: 'normalized',
+      actions: [
+        { action: 'click', x: 500, y: 500, intent: 'Click center' },
+        { action: 'wait', durationMs: 10, intent: 'Short settle' },
+      ],
+    });
+    expect(act.ok).toBe(true);
+    expect(act.executedSteps).toBe(2);
+
+    const stopRes = await driver.executeCommand('cua_emergency_stop', { reason: 'unit-test' });
+    expect(stopRes.ok).toBe(true);
+    expect(driver.isEmergencyStopped()).toBe(true);
+    await expect(driver.executeCommand('cua_click', { x: 10, y: 10 })).rejects.toThrow(/emergency stop/i);
+
+    const resetRes = await driver.executeCommand('cua_reset_emergency_stop', {});
+    expect(resetRes.ok).toBe(true);
+    expect(driver.isEmergencyStopped()).toBe(false);
+  });
+});

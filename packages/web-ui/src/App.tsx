@@ -9,6 +9,7 @@ import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import type { AgentSummary } from '@rokbot/protocol';
 import { DesktopMountShell } from '@/components/workspace/DesktopMountShell';
 import { CallBarShell } from '@/components/workspace/CallBarShell';
+import { CuaIndicatorShell } from '@/components/workspace/CuaIndicatorShell';
 
 const TITLE_PREFIX_SEPS = new Set([' ', '·', ':', '：', '-', '—']);
 
@@ -317,15 +318,6 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  if (!initialized) {
-    return (
-      <div className="h-full w-full flex flex-col items-center justify-center gap-3 bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)]">
-        <RokBotLivingLogo state="connecting" size={52} />
-        <Loader2 className="w-4 h-4 animate-spin opacity-60" />
-      </div>
-    );
-  }
-
   const searchParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const boot = getBootSnapshot();
@@ -335,6 +327,10 @@ export const App: React.FC = () => {
     searchParams?.get('desktopMount') === '1' || boot?.windowRole === 'desktop-mount';
   const isCallBarShell =
     searchParams?.get('callBar') === '1' || boot?.windowRole === 'call-bar';
+  const isCuaIndicatorShell =
+    searchParams?.get('cuaIndicator') === '1' || boot?.windowRole === 'cua-indicator';
+  const isTransparentShell =
+    isDesktopMountShell || isCallBarShell || isSpotlightShell || isCuaIndicatorShell;
   const isPopoutShell =
     searchParams?.get('popout') === '1' || boot?.windowRole === 'popout';
   const popoutAgentId =
@@ -348,10 +344,37 @@ export const App: React.FC = () => {
   const popoutWorkbenchMachineId =
     searchParams?.get('machineId') || undefined;
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (isTransparentShell) {
+      document.documentElement.classList.add('rok-transparent-shell');
+    } else {
+      document.documentElement.classList.remove('rok-transparent-shell');
+    }
+  }, [isTransparentShell]);
+
+  if (!initialized) {
+    if (isTransparentShell) {
+      return <div className="h-full w-full bg-transparent" />;
+    }
+    return (
+      <div className="h-full w-full flex flex-col items-center justify-center gap-3 bg-[var(--rok-bg-paper)] text-[var(--rok-text-muted)]">
+        <RokBotLivingLogo state="connecting" size={52} />
+        <Loader2 className="w-4 h-4 animate-spin opacity-60" />
+      </div>
+    );
+  }
+
+  if ((route === 'login' || !authenticated) && (isDesktopMountShell || isCallBarShell || isCuaIndicatorShell)) {
+    return null;
+  }
+
   return (
     <>
       {route === 'login' || !authenticated ? (
         <LoginPage />
+      ) : isCuaIndicatorShell ? (
+        <CuaIndicatorShell />
       ) : isDesktopMountShell ? (
         <DesktopMountShell />
       ) : isCallBarShell ? (

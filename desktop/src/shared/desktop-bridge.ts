@@ -260,7 +260,7 @@ export interface DesktopBootSnapshot {
     openAtLogin: boolean;
   };
   activeAccountId?: string | null;
-  windowRole?: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout';
+  windowRole?: 'main' | 'popout' | 'spotlight' | 'desktop-mount' | 'call-bar' | 'workbench-popout' | 'cua-indicator';
   popoutAgentId?: string | null;
   popoutWorkbenchTabId?: string | null;
   popoutWorkbenchTitle?: string | null;
@@ -385,6 +385,8 @@ export interface CuaDriverSnapshot {
   platform: DesktopPlatform;
   machineId: string;
   version: string;
+  mode?: 'native' | 'legacy-plugin';
+  engine?: string;
   capabilities: string[];
   permissions: CuaPermissionsDescriptor;
   displays: CuaDisplayDescriptor[];
@@ -400,13 +402,43 @@ export interface DesktopMountState {
   y?: number;
 }
 
+export interface DesktopMountResizeResult {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  horizontalAlign: 'left' | 'right';
+  verticalAlign: 'top' | 'bottom';
+}
+
+export interface DesktopCallBarTranscriptLine {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestampMs?: number;
+}
+
+export interface DesktopCallBarResizeResult {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  verticalAlign: 'top' | 'bottom';
+}
+
 export interface DesktopCallBarState {
   visible: boolean;
   agentId?: string;
   agentName?: string;
+  avatarColor?: string;
+  avatarShape?: string;
+  avatarStyle?: string;
+  avatarUrl?: string;
   phase?: 'idle' | 'connecting' | 'live' | 'ended' | 'failed';
   activity?: 'quiet' | 'caller-speaking' | 'agent-thinking' | 'agent-speaking';
   caption?: string;
+  transcript?: DesktopCallBarTranscriptLine[];
+  streamingText?: string;
   muted?: boolean;
   screenVisionEnabled?: boolean;
   elapsedSec?: number;
@@ -688,9 +720,13 @@ export interface RokBotDesktopBridge {
     hide(): Promise<DesktopMountState>;
     setIgnoreMouse(ignore: boolean): Promise<void>;
     move(x: number, y: number): Promise<void>;
-    resize(width: number, height: number): Promise<void>;
+    resize(width: number, height: number, opts?: { focusable?: boolean }): Promise<DesktopMountResizeResult | void>;
+    dragStart(): Promise<{ x: number; y: number } | void>;
+    dragMove(): void | Promise<{ x: number; y: number } | void>;
+    dragEnd(persist?: boolean): Promise<{ x: number; y: number } | void>;
     setAgent(agentId: string): Promise<DesktopMountState>;
     onStateChanged(cb: (state: DesktopMountState) => void): Unsub;
+    onDismissMenu?(cb: () => void): Unsub;
   };
 
   callBar?: {
@@ -699,6 +735,12 @@ export interface RokBotDesktopBridge {
     hide(): Promise<DesktopCallBarState>;
     updateState(patch: Partial<DesktopCallBarState>): Promise<DesktopCallBarState>;
     setInteractive(interactive: boolean): Promise<void>;
+    resize?(width: number, height: number, opts?: { focusable?: boolean }): Promise<DesktopCallBarResizeResult | void>;
+    dragStart?(): Promise<{ x: number; y: number } | void>;
+    dragMove?(): void | Promise<{ x: number; y: number } | void>;
+    dragEnd?(): Promise<{ x: number; y: number } | void>;
+    sendText?(text: string): Promise<boolean>;
+    onTextInput?(cb: (text: string) => void): Unsub;
     sendAction(action: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision'): Promise<void>;
     onStateChanged(cb: (state: DesktopCallBarState) => void): Unsub;
     onAction(cb: (action: 'hangup' | 'toggle-mute' | 'focus-chat' | 'toggle-vision') => void): Unsub;
@@ -716,6 +758,10 @@ export interface RokBotDesktopBridge {
   spotlight?: {
     getPrefs(): Promise<DesktopSpotlightPrefs>;
     setPrefs(patch: { shortcut?: string; cursorFollow?: boolean }): Promise<DesktopSpotlightPrefs>;
+    resize?(width: number, height: number): Promise<void>;
+    dragStart?(): Promise<{ x: number; y: number } | void>;
+    dragMove?(): void | Promise<{ x: number; y: number } | void>;
+    dragEnd?(): Promise<void>;
   };
 
   sharedBrowser?: {
