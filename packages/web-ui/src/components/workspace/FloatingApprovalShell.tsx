@@ -102,7 +102,7 @@ export const FloatingApprovalShell: React.FC = () => {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-1.5">
               <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              <span className="text-[13px] font-semibold truncate">
+              <span className="text-[13px] font-semibold leading-snug line-clamp-2">
                 {state.title || bi('请求本地电脑操作权限', 'Local computer action requested', lang)}
               </span>
             </div>

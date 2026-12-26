@@ -1064,7 +1064,7 @@ export const CloudComputerModal: React.FC = () => {
   const hasActiveHandoff = Boolean(box?.handoff);
   const subjectLabel = agent?.name ? `${agent.name}` : bi('桌面', 'desktop', lang);
   const windows = box?.windows ?? [];
-  const showControlBar = isLive;
+  const showControlBar = isLive && stageMode === 'vnc';
 
   const renderQuickKeyIcon = (id: string) => {
     if (id === 'left') return <ArrowLeft className="w-3 h-3" />;

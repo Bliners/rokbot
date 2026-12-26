@@ -177,6 +177,21 @@ describe('Grok Bot 1.15.1 alignment UI', () => {
       expect(stopPick).toHaveBeenCalled();
       expect(screen.getByTestId('spotlight-transcript')).toBeTruthy();
     });
+
+    // Regression: real protocol entries use kind='message' with string `content`
+    useChatStore.setState({
+      entriesByAgent: {
+        'bot-2': [
+          { id: 'u-1', seq: 1, kind: 'message', role: 'user', content: '这是什么？' },
+          { id: 'a-1', seq: 2, kind: 'message', role: 'assistant', content: '这是 Finder 窗口的文件列表。' },
+        ] as never,
+      },
+    });
+    await waitFor(() => {
+      const tx = screen.getByTestId('spotlight-transcript').textContent || '';
+      expect(tx).toContain('这是什么？');
+      expect(tx).toContain('这是 Finder 窗口的文件列表。');
+    });
   });
 
   it('CallBarShell enables click-through when idle and disables on pointer enter', async () => {

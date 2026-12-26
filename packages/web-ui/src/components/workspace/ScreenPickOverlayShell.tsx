@@ -267,15 +267,17 @@ export const ScreenPickOverlayShell: React.FC = () => {
             borderColor: accent,
             backgroundColor: `${accent}18`,
           }}
-          className="fixed pointer-events-none border-[1.5px] rounded-[6px] transition-all duration-75 shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
+          className="fixed pointer-events-none border-[1.5px] rounded-[6px] shadow-[0_1px_3px_rgba(0,0,0,0.18)]"
         >
           {(state.hover.appName || state.hover.label) && (
             <div
               data-testid="screen-pick-hover-chip"
               style={{
                 top: hoverLocal.y < 36 ? 6 : -30,
+                WebkitFontSmoothing: 'antialiased',
+                isolation: 'isolate',
               }}
-              className="absolute left-0 px-2.5 h-6 rounded-full bg-white/95 dark:bg-[#1E1E22]/95 text-[#18181B] dark:text-[#F4F4F5] border border-black/10 dark:border-white/15 shadow-md flex items-center gap-1.5 text-[11.5px] whitespace-nowrap max-w-[380px]"
+              className="absolute left-0 px-2.5 h-6 rounded-full bg-[#FFFFFF] dark:bg-[#1E1E22] text-[#18181B] dark:text-[#F4F4F5] border border-black/15 dark:border-white/15 shadow-md flex items-center gap-1.5 text-[11.5px] whitespace-nowrap max-w-[380px]"
             >
               <span
                 className="w-2 h-2 rounded-full shrink-0"

@@ -99,8 +99,15 @@ function formatPicksContextHeader(picks: readonly ScreenPickItem[]): string {
 function extractEntryText(entry: unknown): string {
   if (!entry || typeof entry !== 'object') return '';
   const rec = entry as Record<string, unknown>;
-  if (typeof rec.text === 'string' && rec.text.trim()) return rec.text;
-  if (typeof rec.body === 'string' && rec.body.trim()) return rec.body;
+  if (typeof rec.content === 'string' && rec.content.trim()) return rec.content.trim();
+  if (typeof rec.text === 'string' && rec.text.trim()) return rec.text.trim();
+  if (typeof rec.body === 'string' && rec.body.trim()) return rec.body.trim();
+  if (rec.message && typeof rec.message === 'object') {
+    const msg = rec.message as Record<string, unknown>;
+    if (typeof msg.content === 'string' && msg.content.trim()) return msg.content.trim();
+    if (typeof msg.text === 'string' && msg.text.trim()) return msg.text.trim();
+    if (typeof msg.caption === 'string' && msg.caption.trim()) return msg.caption.trim();
+  }
   if (Array.isArray(rec.content)) {
     return rec.content
       .map((part) => (typeof part === 'string' ? part : typeof (part as { text?: unknown })?.text === 'string' ? String((part as { text: string }).text) : ''))
@@ -315,10 +322,18 @@ export const SpotlightShell: React.FC = () => {
   const inlineEntries = useMemo(() => {
     if (!chatExpanded) return [];
     const filtered = entries.filter((e) => {
-      const role = (e as { role?: string; kind?: string }).role ?? (e as { kind?: string }).kind;
-      if (role !== 'user' && role !== 'assistant' && role !== 'send-message') return false;
-      const seq = Number((e as { seq?: number }).seq ?? 0);
-      if (sessionStartSeq > 0 && seq > 0 && seq < sessionStartSeq) return false;
+      const rec = e as { role?: string; kind?: string; seq?: number };
+      const kind = rec.kind;
+      const role = rec.role;
+      const isDisplayable =
+        (kind === 'message' && (role === 'user' || role === 'assistant')) ||
+        kind === 'send-message' ||
+        kind === 'agent-message' ||
+        role === 'user' ||
+        role === 'assistant';
+      if (!isDisplayable) return false;
+      const seq = Number(rec.seq ?? 0);
+      if (sessionStartSeq > 0 && seq > 0 && seq <= sessionStartSeq) return false;
       return Boolean(extractEntryText(e));
     });
     return filtered.slice(-8);

@@ -64,10 +64,13 @@ export const SharedBrowserStage: React.FC<SharedBrowserStageProps> = ({
 }) => {
   const webviewRef = useRef<ElectronWebviewElement | null>(null);
   const visitedHostsRef = useRef<Set<string>>(new Set());
+  const domReadyRef = useRef(false);
 
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [currentUrl, setCurrentUrl] = useState(initialUrl);
+  const [webviewSrc, setWebviewSrc] = useState(initialUrl);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [syncPhase, setSyncPhase] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
@@ -102,10 +105,23 @@ export const SharedBrowserStage: React.FC<SharedBrowserStageProps> = ({
         // ignore before dom-ready
       }
     };
-    const onStart = () => setLoading(true);
+    const onDomReady = () => {
+      domReadyRef.current = true;
+      syncNav();
+    };
+    const onStart = () => {
+      setLoading(true);
+      setLoadError(null);
+    };
     const onStop = () => {
       setLoading(false);
       syncNav();
+    };
+    const onFailLoad = (e: Event) => {
+      const ev = e as Event & { errorCode?: number; errorDescription?: string; isMainFrame?: boolean };
+      if (ev.isMainFrame === false || ev.errorCode === -3) return;
+      setLoading(false);
+      setLoadError(ev.errorDescription || `Error ${ev.errorCode ?? ''}`.trim());
     };
     const onNav = (e: Event) => {
       const ev = e as Event & { url?: string; isMainFrame?: boolean };
@@ -113,13 +129,18 @@ export const SharedBrowserStage: React.FC<SharedBrowserStageProps> = ({
       if (ev.url) trackUrl(ev.url);
       syncNav();
     };
+    wv.addEventListener('dom-ready', onDomReady);
     wv.addEventListener('did-start-loading', onStart);
     wv.addEventListener('did-stop-loading', onStop);
+    wv.addEventListener('did-fail-load', onFailLoad);
     wv.addEventListener('did-navigate', onNav);
     wv.addEventListener('did-navigate-in-page', onNav);
     return () => {
+      domReadyRef.current = false;
+      wv.removeEventListener('dom-ready', onDomReady);
       wv.removeEventListener('did-start-loading', onStart);
       wv.removeEventListener('did-stop-loading', onStop);
+      wv.removeEventListener('did-fail-load', onFailLoad);
       wv.removeEventListener('did-navigate', onNav);
       wv.removeEventListener('did-navigate-in-page', onNav);
     };
@@ -128,11 +149,16 @@ export const SharedBrowserStage: React.FC<SharedBrowserStageProps> = ({
   const navigate = (raw: string) => {
     const target = normalizeHttpUrl(raw);
     setUrlInput(target);
+    setCurrentUrl(target);
+    setLoadError(null);
     const wv = webviewRef.current;
-    if (wv?.loadURL) {
-      void wv.loadURL(target).catch(() => undefined);
-    } else if (wv) {
-      wv.setAttribute('src', target);
+    if (domReadyRef.current && wv?.loadURL) {
+      void wv.loadURL(target).catch(() => {
+        setWebviewSrc(target);
+      });
+    } else {
+      setWebviewSrc(target);
+      if (wv) wv.setAttribute('src', target);
     }
   };
 
@@ -281,9 +307,24 @@ export const SharedBrowserStage: React.FC<SharedBrowserStageProps> = ({
           ref: webviewRef,
           'data-testid': 'shared-browser-webview',
           partition: 'persist:rokbot-shared-browser',
-          src: initialUrl,
+          src: webviewSrc,
           className: 'w-full h-full flex',
         })}
+        {loadError && (
+          <div
+            data-testid="shared-browser-error-banner"
+            className="absolute inset-x-4 top-3 px-3 py-2 rounded-[10px] bg-rose-500/90 text-white text-[12px] shadow-md flex items-center justify-between gap-2"
+          >
+            <span className="truncate">{bi(`页面加载失败：${loadError}`, `Failed to load: ${loadError}`, lang)}</span>
+            <button
+              type="button"
+              onClick={() => navigate(urlInput)}
+              className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-medium cursor-pointer shrink-0"
+            >
+              {bi('重试', 'Retry', lang)}
+            </button>
+          </div>
+        )}
         {syncPhase === 'syncing' && (
           <div
             data-testid="shared-browser-sync-overlay"
