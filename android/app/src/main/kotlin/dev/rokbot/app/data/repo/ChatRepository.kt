@@ -6,6 +6,12 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import dev.rokbot.app.RokBotApp
 import dev.rokbot.app.RokBotStatusWidgetProvider
+import dev.rokbot.app.widget.RokBotSmartWidgetUpdater
+import dev.rokbot.app.widget.WidgetDeckContextDetector
+import dev.rokbot.app.widget.WidgetDeckLocalBuilder
+import dev.rokbot.app.widget.WidgetDeckRefreshScheduler
+import dev.rokbot.app.widget.WidgetDeckSnapshot
+import dev.rokbot.app.widget.WidgetDeckStore
 import dev.rokbot.app.data.local.*
 import dev.rokbot.app.data.model.*
 import dev.rokbot.app.data.remote.*
@@ -311,6 +317,7 @@ class ChatRepository(
     private var lastKnownGatewayUrl: String? = null
     private var offlineGraceCheckJob: Job? = null
     private var foregroundRetryRefreshJob: Job? = null
+    private var widgetAudioRefreshJob: Job? = null
 
     @Volatile
     private var activeAgentId: String? = null
@@ -521,6 +528,7 @@ class ChatRepository(
             refreshHostId()
             _pendingCallCrashRecovery.value = VoiceCallCrashJournal.readPending(context, currentHostId)
             eventStream.resetSession()
+            WidgetDeckRefreshScheduler.ensurePeriodicScheduled(context)
             scope.launch {
                 loadSnapshotThenRefresh(epoch)
                 scheduleOutboxRetrySweep()
@@ -529,7 +537,11 @@ class ChatRepository(
             ColdStartRosterCache.clear(context, currentHostId)
             VoiceCallCrashJournal.clear(context)
             _pendingCallCrashRecovery.value = null
+            WidgetDeckRefreshScheduler.cancelAll(context)
+            WidgetDeckStore.resetRotation(context)
+            WidgetDeckStore.save(context, WidgetDeckSnapshot.unpaired())
             RokBotStatusWidgetProvider.requestRefresh(context)
+            RokBotSmartWidgetUpdater.requestRefresh(context)
             PluginThemeTokenBridge.clear()
             agentTranscriptCache.clear()
             agentNormalizedCache.clear()
@@ -1404,7 +1416,30 @@ class ChatRepository(
                     savedAt = now
                 )
             )
+            val localDeck = WidgetDeckLocalBuilder.build(
+                agents = st.agents,
+                pinnedIds = st.hostSettings.pinnedAgentIds,
+                isPaired = st.isPaired,
+                nowMs = now
+            )
+            WidgetDeckStore.save(context, localDeck)
             RokBotStatusWidgetProvider.requestRefresh(context)
+            RokBotSmartWidgetUpdater.requestRefresh(context)
+            if (st.isPaired) {
+                launch {
+                    val detectedCtx = WidgetDeckContextDetector.detectContext(context, now)
+                    val remoteDeck = api.getWidgetDeck(context = detectedCtx)
+                    if (remoteDeck != null && remoteDeck.items.isNotEmpty()) {
+                        WidgetDeckStore.applyAndSaveFreshDeck(
+                            context = context,
+                            fresh = remoteDeck.copy(isPaired = true),
+                            nowMs = now,
+                            allowAdvanceRotation = false
+                        )
+                        RokBotSmartWidgetUpdater.requestRefresh(context)
+                    }
+                }
+            }
             val entity = HomeSnapshotEntity(
                 hostId = hostId,
                 agentsJson = json.encodeToString(st.agents),
@@ -1414,6 +1449,26 @@ class ChatRepository(
                 savedAt = now
             )
             db.homeSnapshotDao().upsertSnapshot(entity)
+        }
+    }
+
+    fun refreshWidgetDeckNow(reason: String = "audio_route") {
+        widgetAudioRefreshJob?.cancel()
+        widgetAudioRefreshJob = scope.launch {
+            delay(400L)
+            if (!Storage.isPaired(context)) return@launch
+            val now = System.currentTimeMillis()
+            val detectedCtx = WidgetDeckContextDetector.detectContext(context, now)
+            val remoteDeck = api.getWidgetDeck(context = detectedCtx)
+            if (remoteDeck != null && remoteDeck.items.isNotEmpty()) {
+                WidgetDeckStore.applyAndSaveFreshDeck(
+                    context = context,
+                    fresh = remoteDeck.copy(isPaired = true),
+                    nowMs = now,
+                    allowAdvanceRotation = false
+                )
+                RokBotSmartWidgetUpdater.requestRefresh(context)
+            }
         }
     }
 
