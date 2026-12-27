@@ -87,6 +87,11 @@ def generate_pbxproj() -> None:
     id_local_pkg = oid("pkg:local:RokBotCore")
     id_pkg_prod = oid("pkgprod:RokBotCore")
     id_pkg_build = oid("pkgbuild:RokBotCore")
+    id_la_pkg_prod_app = oid("pkgprod:app:RokBotLiveActivityKit")
+    id_la_pkg_build_app = oid("pkgbuild:app:RokBotLiveActivityKit")
+    id_la_pkg_prod_widget = oid("pkgprod:widget:RokBotLiveActivityKit")
+    id_la_pkg_build_widget = oid("pkgbuild:widget:RokBotLiveActivityKit")
+    id_app_widget_intents_build = oid("build:app:widget-intents")
 
     id_assets_ref = oid("file:Assets.xcassets")
     id_assets_build = oid("build:Assets.xcassets")
@@ -119,6 +124,7 @@ def generate_pbxproj() -> None:
         f"\t\t{id_assets_build} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {id_assets_ref} /* Assets.xcassets */; }};",
         f"\t\t{id_privacy_build} /* PrivacyInfo.xcprivacy in Resources */ = {{isa = PBXBuildFile; fileRef = {id_privacy_ref} /* PrivacyInfo.xcprivacy */; }};",
         f"\t\t{id_pkg_build} /* RokBotCore in Frameworks */ = {{isa = PBXBuildFile; productRef = {id_pkg_prod} /* RokBotCore */; }};",
+        f"\t\t{id_la_pkg_build_app} /* RokBotLiveActivityKit in Frameworks */ = {{isa = PBXBuildFile; productRef = {id_la_pkg_prod_app} /* RokBotLiveActivityKit */; }};",
     ]
     source_build_ids = []
     source_file_refs = []
@@ -152,6 +158,9 @@ def generate_pbxproj() -> None:
             f"\t\t{id_widget_pkg_build} /* RokBotCore in Frameworks */ = {{isa = PBXBuildFile; productRef = {id_widget_pkg_prod} /* RokBotCore */; }};"
         )
         build_files.append(
+            f"\t\t{id_la_pkg_build_widget} /* RokBotLiveActivityKit in Frameworks */ = {{isa = PBXBuildFile; productRef = {id_la_pkg_prod_widget} /* RokBotLiveActivityKit */; }};"
+        )
+        build_files.append(
             f"\t\t{id_widget_embed_build} /* RokBotWidgetExtension.appex in Embed Foundation Extensions */ = {{isa = PBXBuildFile; fileRef = {id_widget_product} /* RokBotWidgetExtension.appex */; settings = {{ATTRIBUTES = (RemoveHeadersOnCopy, ); }}; }};"
         )
         for name in widget_swift_files:
@@ -161,6 +170,11 @@ def generate_pbxproj() -> None:
             build_files.append(f"\t\t{bref} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fref} /* {name} */; }};")
             widget_source_file_refs.append((fref, name))
             widget_source_build_ids.append((bref, name))
+            if name == "RokBotLiveActivityIntents.swift":
+                build_files.append(
+                    f"\t\t{id_app_widget_intents_build} /* {name} in Sources */ = {{isa = PBXBuildFile; fileRef = {fref} /* {name} */; }};"
+                )
+                source_build_ids.append((id_app_widget_intents_build, name))
         file_refs.append(f'\t\t{id_widget_info_ref} /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; }};')
         file_refs.append(f'\t\t{id_widget_entitlements_ref} /* RokBotWidgetExtension.entitlements */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "RokBotWidgetExtension.entitlements"; sourceTree = "<group>"; }};')
         file_refs.append(f'\t\t{id_widget_product} /* RokBotWidgetExtension.appex */ = {{isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RokBotWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; }};')
@@ -230,6 +244,7 @@ def generate_pbxproj() -> None:
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
 \t\t\t\t{id_widget_pkg_build} /* RokBotCore in Frameworks */,
+\t\t\t\t{id_la_pkg_build_widget} /* RokBotLiveActivityKit in Frameworks */,
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
@@ -268,6 +283,7 @@ def generate_pbxproj() -> None:
 \t\t\tname = RokBotWidgetExtension;
 \t\t\tpackageProductDependencies = (
 \t\t\t\t{id_widget_pkg_prod} /* RokBotCore */,
+\t\t\t\t{id_la_pkg_prod_widget} /* RokBotLiveActivityKit */,
 \t\t\t);
 \t\t\tproductName = RokBotWidgetExtension;
 \t\t\tproductReference = {id_widget_product} /* RokBotWidgetExtension.appex */;
@@ -328,6 +344,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
 \t\t\t\tCURRENT_PROJECT_VERSION = {build_number};
 \t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
+\t\t\t\tENABLE_DEBUG_DYLIB = NO;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = WidgetExtension/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -354,6 +371,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
 \t\t\t\tCURRENT_PROJECT_VERSION = {build_number};
 \t\t\t\tDEVELOPMENT_TEAM = 33R6USA42W;
+\t\t\t\tENABLE_DEBUG_DYLIB = NO;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = WidgetExtension/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -398,6 +416,11 @@ def generate_pbxproj() -> None:
 \t\t\tpackage = {id_local_pkg} /* XCLocalSwiftPackageReference "." */;
 \t\t\tproductName = RokBotCore;
 \t\t}};
+\t\t{id_la_pkg_prod_widget} /* RokBotLiveActivityKit */ = {{
+\t\t\tisa = XCSwiftPackageProductDependency;
+\t\t\tpackage = {id_local_pkg} /* XCLocalSwiftPackageReference "." */;
+\t\t\tproductName = RokBotLiveActivityKit;
+\t\t}};
 """
         if has_widget_ext
         else ""
@@ -425,6 +448,7 @@ def generate_pbxproj() -> None:
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
 \t\t\t\t{id_pkg_build} /* RokBotCore in Frameworks */,
+\t\t\t\t{id_la_pkg_build_app} /* RokBotLiveActivityKit in Frameworks */,
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
@@ -486,6 +510,7 @@ def generate_pbxproj() -> None:
 \t\t\tname = RokBot;
 \t\t\tpackageProductDependencies = (
 \t\t\t\t{id_pkg_prod} /* RokBotCore */,
+\t\t\t\t{id_la_pkg_prod_app} /* RokBotLiveActivityKit */,
 \t\t\t);
 \t\t\tproductName = RokBot;
 \t\t\tproductReference = {id_app_product} /* RokBot.app */;
@@ -668,6 +693,11 @@ def generate_pbxproj() -> None:
 \t\t\tisa = XCSwiftPackageProductDependency;
 \t\t\tpackage = {id_local_pkg} /* XCLocalSwiftPackageReference "." */;
 \t\t\tproductName = RokBotCore;
+\t\t}};
+\t\t{id_la_pkg_prod_app} /* RokBotLiveActivityKit */ = {{
+\t\t\tisa = XCSwiftPackageProductDependency;
+\t\t\tpackage = {id_local_pkg} /* XCLocalSwiftPackageReference "." */;
+\t\t\tproductName = RokBotLiveActivityKit;
 \t\t}};
 {widget_pkg_prod_block}/* End XCSwiftPackageProductDependency section */
 \t}};

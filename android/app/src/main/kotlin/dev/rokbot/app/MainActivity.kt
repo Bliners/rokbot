@@ -502,6 +502,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.data ?: return
+        if (BuildConfig.DEBUG && data.scheme == "rokbot-local" && data.host == "debug" && data.path == "/live-activity") {
+            val mode = data.getQueryParameter("mode") ?: "all"
+            dev.rokbot.app.live.LiveActivityManager.triggerDebugPreview(this, mode)
+            return
+        }
         pendingDeepLink.value = data
     }
 

@@ -3075,6 +3075,109 @@ private struct NotificationSoundsView: View {
                     .padding(.vertical, 12)
                 }
 
+                #if canImport(ActivityKit)
+                RokBotCardGroup {
+                    HStack(spacing: 12) {
+                        Image(systemName: "capsule.inset.filled")
+                            .font(.system(size: 16))
+                            .foregroundStyle(p.textPrimary)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.t("灵动岛与实时活动", "Dynamic Island & Live Activities"))
+                                .font(.system(size: RokBotType.navRowSize))
+                                .foregroundStyle(p.textPrimary)
+                            Text(
+                                LiveActivityController.shared.systemActivitiesEnabled
+                                    ? L10n.t("通话、长任务进度与待审批常驻灵动岛和锁屏", "Show calls, task progress & approvals on Dynamic Island")
+                                    : L10n.t("系统设置中已关闭实时活动，请前往开启", "Live Activities are disabled in iOS Settings")
+                            )
+                            .font(.system(size: 13))
+                            .foregroundStyle(
+                                LiveActivityController.shared.systemActivitiesEnabled ? p.textSecondary : p.warning
+                            )
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { LiveActivityController.shared.isEnabled },
+                            set: { next in LiveActivityController.shared.setEnabled(next) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(RokBotMonochromeToggleStyle())
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    if !LiveActivityController.shared.systemActivitiesEnabled {
+                        RokBotDivider()
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "gear")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text(L10n.t("前往系统设置开启实时活动", "Open iOS Settings for Live Activities"))
+                                    .font(.system(size: 13, weight: .semibold))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(p.textMuted)
+                            }
+                            .foregroundStyle(p.warning)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    #if DEBUG
+                    RokBotDivider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L10n.t("真机灵动岛预览（仅 Debug）", "Live Activity Preview (Debug)"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                        HStack(spacing: 8) {
+                            ForEach(
+                                [
+                                    ("call", L10n.t("通话", "Call")),
+                                    ("task", L10n.t("任务", "Task")),
+                                    ("approval", L10n.t("审批", "Approval")),
+                                    ("clear", L10n.t("清除", "Clear")),
+                                ],
+                                id: \.0
+                            ) { mode, label in
+                                Button {
+                                    RokBotHaptics.tick()
+                                    LiveActivityController.shared.triggerDebugPreview(mode: mode)
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(mode == "clear" ? p.textSecondary : p.textPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 7)
+                                        .background(p.bgSurface2, in: Capsule())
+                                        .overlay(Capsule().stroke(p.border, lineWidth: 0.8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        let statusText = LiveActivityController.shared.lastStatusMessage.isEmpty
+                            ? L10n.t(
+                                "当前活跃：\(LiveActivityController.shared.activeActivityCount) 个 · 点击后请上滑回桌面或锁屏查看",
+                                "Active: \(LiveActivityController.shared.activeActivityCount) · Swipe Home or lock screen to view"
+                            )
+                            : LiveActivityController.shared.lastStatusMessage
+                        Text(statusText)
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    #endif
+                }
+                .onAppear { LiveActivityController.shared.refreshState() }
+                #endif
+
                 Text(L10n.t("提示音", "Sound"))
                     .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
                     .foregroundStyle(p.textSecondary)

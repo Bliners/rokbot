@@ -7,6 +7,7 @@ export * from './transcript.js';
 export * from './model-usage.js';
 export * from './features.js';
 export * from './events.js';
+export * from './live-activity.js';
 export * from './connectors.js';
 export * from './cua.js';
 export * from './admin.js';

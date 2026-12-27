@@ -141,10 +141,28 @@ struct RokBotApp: App {
                 .environment(\.locale, effectiveLocale)
                 .environment(\.layoutDirection, layoutDirection)
                 .onOpenURL { url in
+                    #if DEBUG && canImport(ActivityKit)
+                    if url.scheme == "rokbot-local",
+                       url.host == "debug",
+                       url.path == "/live-activity" {
+                        let mode = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                            .queryItems?
+                            .first(where: { $0.name == "mode" })?
+                            .value ?? "all"
+                        LiveActivityController.shared.triggerDebugPreview(mode: mode)
+                        return
+                    }
+                    #endif
                     session.handleDeepLink(url)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     session.handleScenePhase(phase)
+                    #if canImport(ActivityKit)
+                    LiveActivityController.shared.refreshState()
+                    LiveActivityController.shared.handlePendingIntentActionIfAny()
+                    LiveActivityController.shared.syncAgents(session: session, isBackgroundTransition: phase == .background)
+                    LiveActivityController.shared.syncVoiceCall(session: session)
+                    #endif
                     if phase == .background && session.isPaired {
                         appDelegate.scheduleNextWidgetBackgroundRefresh()
                     }
@@ -156,6 +174,7 @@ struct RokBotApp: App {
 private struct RootContentView: View {
     @Bindable var session: AppSessionViewModel
     @State private var path: [AppRoute] = []
+    @State private var didHandleLaunchDebugArg: Bool = false
     @Environment(\.colorScheme) private var scheme
 
     enum AppRoute: Hashable {
@@ -217,6 +236,9 @@ private struct RootContentView: View {
                 }
                 .background(p.bgPaper.ignoresSafeArea())
                 .onChange(of: session.activeChatAgentId) { _, target in
+                    #if canImport(ActivityKit)
+                    LiveActivityController.shared.clearApprovalIfViewing(agentId: target)
+                    #endif
                     if let target, path.last != .chat(target) {
                         path = [.chat(target)]
                     } else if target == nil && !path.isEmpty {
@@ -252,6 +274,8 @@ private struct RootContentView: View {
                         .environment(\.locale, effectiveLocale)
                         .environment(\.layoutDirection, layoutDirection)
                 }
+            } else if session.isBootstrapping {
+                p.bgPaper.ignoresSafeArea()
             } else {
                 PairingView(session: session)
             }
@@ -299,6 +323,23 @@ private struct RootContentView: View {
             syncWindowAppearance(scheme: scheme, appearance: session.appearance)
             RokBotAppDelegate.shared?.boundSession = session
             LocalNotificationManager.shared.bindSession(session)
+            #if canImport(ActivityKit)
+            LiveActivityController.shared.bind(session: session)
+            LiveActivityController.shared.refreshState()
+            LiveActivityController.shared.syncAgents(session: session)
+            LiveActivityController.shared.syncVoiceCall(session: session)
+            #if DEBUG
+            if !didHandleLaunchDebugArg {
+                didHandleLaunchDebugArg = true
+                if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--debug-live-activity=") }) {
+                    let mode = String(arg.dropFirst("--debug-live-activity=".count))
+                    if !mode.isEmpty {
+                        LiveActivityController.shared.triggerDebugPreview(mode: mode)
+                    }
+                }
+            }
+            #endif
+            #endif
             session.backgroundTaskRunner = { work in
                 @MainActor final class BgTaskToken {
                     var id: UIBackgroundTaskIdentifier = .invalid
@@ -334,6 +375,9 @@ private struct RootContentView: View {
                     type: notif.type,
                     deepLink: notif.deepLink
                 )
+                #if canImport(ActivityKit)
+                LiveActivityController.shared.handleIncomingNotification(notif, session: session)
+                #endif
             }
             if session.isPaired {
                 Task { await LocalNotificationManager.shared.requestAuthorizationIfNeeded() }
@@ -359,6 +403,26 @@ private struct RootContentView: View {
                 LocalNotificationManager.shared.bindSession(session)
                 Task { await LocalNotificationManager.shared.requestAuthorizationIfNeeded() }
             }
+        }
+        .onChange(of: session.voiceCall.state) { _, _ in
+            #if canImport(ActivityKit)
+            LiveActivityController.shared.syncVoiceCall(session: session)
+            #endif
+        }
+        .onChange(of: session.voiceCall.isMuted) { _, _ in
+            #if canImport(ActivityKit)
+            LiveActivityController.shared.syncVoiceCall(session: session)
+            #endif
+        }
+        .onChange(of: session.voiceCall.botTranscript) { _, _ in
+            #if canImport(ActivityKit)
+            LiveActivityController.shared.syncVoiceCall(session: session)
+            #endif
+        }
+        .onChange(of: session.home.agents) { _, _ in
+            #if canImport(ActivityKit)
+            LiveActivityController.shared.syncAgents(session: session)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .rokBotOpenAgentFromNotification)) { note in
             if let agentId = note.userInfo?["agentId"] as? String, !agentId.isEmpty {

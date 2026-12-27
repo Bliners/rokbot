@@ -1509,21 +1509,30 @@ private fun VoiceCallSessionContent(
             }
         })
         if (hasPermission) {
-            VoiceCallService.start(context, agent.name.ifBlank { agent.id })
+            VoiceCallService.start(context, agent.id, agent.name.ifBlank { agent.id }, callStartedAtMs)
         }
         onDispose {
             VoiceCallService.stop(context)
         }
     }
 
-    LaunchedEffect(isMuted, phase, hasPermission) {
+    val latestBotCaption = liveTurns.lastOrNull { it.role != "user" && it.text.isNotBlank() }?.text
+    LaunchedEffect(isMuted, phase, hasPermission, latestBotCaption) {
         if (hasPermission && (phase == VoiceCallPhase.LIVE || phase == VoiceCallPhase.RECONNECTING)) {
             val status = when {
                 phase == VoiceCallPhase.RECONNECTING -> if (isZh) "语音重连中…" else "Reconnecting…"
                 isMuted -> if (isZh) "麦克风已静音" else "Microphone muted"
                 else -> if (isZh) "实时语音通话中" else "Voice call active"
             }
-            VoiceCallService.updateStatus(context, agent.name.ifBlank { agent.id }, status, isMuted)
+            VoiceCallService.updateStatus(
+                context,
+                agent.id,
+                agent.name.ifBlank { agent.id },
+                status,
+                isMuted,
+                latestBotCaption,
+                callStartedAtMs
+            )
         }
     }
 

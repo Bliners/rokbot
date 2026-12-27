@@ -4486,6 +4486,7 @@ class ChatRepository(
                         }
                         _homeState.update { it.copy(agents = cleaned, isOffline = false, isStaleSnapshot = false) }
                         scheduleHomeSnapshotSave()
+                        runCatching { dev.rokbot.app.live.LiveActivityManager.onAgentsSnapshot(context, cleaned) }
                         val curActiveId = activeAgentId
                         if (!curActiveId.isNullOrBlank()) {
                             val activeAg = cleaned.find { it.id == curActiveId }
@@ -4537,11 +4538,13 @@ class ChatRepository(
                             prefetchAgentTailReadOnlyIfStale(sanitized)
                         }
                         scheduleHomeSnapshotSave()
+                        runCatching { dev.rokbot.app.live.LiveActivityManager.onAgentUpserted(context, sanitized) }
                     }
                     is HostEvent.AgentDeleted -> {
                         explicitlyUnreadAgents.remove(ev.id)
                         localReadWatermarks.remove(ev.id)
                         purgeAgentLocalState(ev.id)
+                        runCatching { dev.rokbot.app.live.LiveActivityManager.onAgentDeleted(context, ev.id) }
                         _deletedAgentEvents.tryEmit(ev.id)
                     }
                     is HostEvent.TranscriptAppended -> {
@@ -4683,6 +4686,7 @@ class ChatRepository(
                                 }
                             )
                         }
+                        runCatching { dev.rokbot.app.live.LiveActivityManager.onTaskProgress(context, ev.agentId, ev.progress) }
                     }
                     is HostEvent.ModelConfigChanged -> {
                         scope.launch { refreshModelSummary() }

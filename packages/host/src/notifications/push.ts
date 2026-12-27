@@ -3,6 +3,10 @@ import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { validateWebhookTargetUrl } from '../kernel/kernel.js';
 import { assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
+import {
+  buildApnsLiveActivityPayload,
+  type LiveActivityApnsPayloadOptions,
+} from './live-activity.js';
 
 /**
  * Cleanroom Push Transport Dispatcher.
@@ -266,6 +270,63 @@ export class PushDispatcher {
     }
 
     return { provider, delivered: false, configured: false };
+  }
+
+  async dispatchApnsLiveActivity(
+    config: {
+      token: string;
+      topic?: string;
+      keyId?: string;
+      teamId?: string;
+      privateKey?: string;
+      sandbox?: boolean;
+      priority?: 5 | 10;
+    },
+    opts: LiveActivityApnsPayloadOptions,
+  ): Promise<PushDispatchResult> {
+    const token = config.token.trim();
+    const keyId = (config.keyId ?? process.env.ROKBOT_APNS_KEY_ID ?? '').trim();
+    const teamId = (config.teamId ?? process.env.ROKBOT_APNS_TEAM_ID ?? '').trim();
+    const privateKey = (config.privateKey ?? process.env.ROKBOT_APNS_PRIVATE_KEY ?? '').trim();
+    const baseBundle = (config.topic ?? process.env.ROKBOT_APNS_BUNDLE_ID ?? 'dev.rokbot.app').trim();
+    const liveTopic = baseBundle.endsWith('.push-type.liveactivity')
+      ? baseBundle
+      : `${baseBundle}.push-type.liveactivity`;
+    if (!token || !keyId || !teamId || !privateKey) {
+      return { provider: 'apns', delivered: false, configured: false, error: 'APNs Live Activity credentials not configured' };
+    }
+    try {
+      const jwt = buildApnsJwt(keyId, teamId, privateKey);
+      const host = config.sandbox ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com';
+      const body = buildApnsLiveActivityPayload(opts);
+      const priority =
+        config.priority ??
+        (opts.event !== 'update' ||
+        opts.snapshot.phase === 'waiting_approval' ||
+        opts.snapshot.phase === 'done' ||
+        opts.snapshot.phase === 'error'
+          ? 10
+          : 5);
+      const resp = await this.fetchImpl(`${host}/3/device/${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: {
+          authorization: `bearer ${jwt}`,
+          'apns-push-type': 'liveactivity',
+          'apns-topic': liveTopic,
+          'apns-priority': String(priority),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      return { provider: 'apns', delivered: resp.ok, configured: true, statusCode: resp.status };
+    } catch (err) {
+      return {
+        provider: 'apns',
+        delivered: false,
+        configured: true,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async dispatchToUserDevices(userId: string, msg: PushPayload): Promise<PushDispatchResult[]> {

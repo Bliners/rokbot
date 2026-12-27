@@ -353,6 +353,7 @@ public enum RokBotDeepLink: Sendable, Equatable {
 public final class AppSessionViewModel {
     public private(set) var hostProfile: HostProfile?
     public private(set) var isPaired: Bool = false
+    public private(set) var isBootstrapping: Bool = true
     public private(set) var connectionState: SSEConnectionState = .disconnected
     public private(set) var routeMode: String?
     public private(set) var needsModel: Bool = false
@@ -507,6 +508,7 @@ public final class AppSessionViewModel {
     }
 
     public func bootstrap() async {
+        defer { isBootstrapping = false }
         appearance = await store.loadAppearance()
         let savedLanguage = await store.loadLanguage()
         if !languageManuallySet {
@@ -533,6 +535,7 @@ public final class AppSessionViewModel {
            let baseURL = URL(string: savedHost.gatewayUrl) {
             self.hostProfile = savedHost
             self.isPaired = true
+            self.isBootstrapping = false
             await http.configure(baseURL: baseURL, token: token)
             voiceCall.configure(hostId: savedHost.hostId)
             await syncCurrentAccountToStore(token: token)
@@ -545,6 +548,8 @@ public final class AppSessionViewModel {
             Task { [weak self] in
                 await self?.checkAppUpdates(force: false)
             }
+        } else {
+            self.isBootstrapping = false
         }
     }
 

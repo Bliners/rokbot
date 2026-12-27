@@ -5,5 +5,8 @@ import WidgetKit
 struct RokBotWidgetBundle: WidgetBundle {
     var body: some Widget {
         RokBotSmartWidget()
+        #if canImport(ActivityKit)
+        RokBotLiveActivityWidget()
+        #endif
     }
 }
