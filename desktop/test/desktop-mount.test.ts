@@ -13,9 +13,13 @@ import {
   DESKTOP_MOUNT_MARGIN_RIGHT,
 } from '../src/main/desktop-mount-geometry.js';
 import {
+  buildDesktopMountWindowOptions,
   buildSpotlightWindowOptions,
   clampSpotlightDragPosition,
   computeSpotlightBounds,
+  enforceAuxiliaryWindowSkipTaskbar,
+  resolveFloatingOverlayWindowType,
+  setAuxiliaryWindowFocusable,
   SPOTLIGHT_CARD_TOP_OFFSET,
   SPOTLIGHT_WINDOW_HEIGHT,
   SPOTLIGHT_WINDOW_WIDTH,
@@ -215,5 +219,87 @@ describe('CallBar geometry helpers', () => {
     expect(collapsed.x).toBe(bottomAnchor.x);
     expect(collapsed.y).toBe(bottomAnchor.y);
     expect(collapsed.height).toBe(CALL_BAR_COMPACT_HEIGHT);
+  });
+});
+
+describe('Auxiliary overlay taskbar suppression helpers', () => {
+  it('resolves platform-specific overlay window types without forcing toolbar on Linux', () => {
+    expect(resolveFloatingOverlayWindowType('win32')).toBe('toolbar');
+    expect(resolveFloatingOverlayWindowType('darwin')).toBe('panel');
+    expect(resolveFloatingOverlayWindowType('linux')).toBeUndefined();
+  });
+
+  it('builds DesktopMount window options with tool-window style on Windows and panel on macOS', () => {
+    const bounds = { x: 1200, y: 700, width: 84, height: 84 };
+
+    const winOpts = buildDesktopMountWindowOptions('win32', bounds);
+    expect(winOpts.type).toBe('toolbar');
+    expect(winOpts.skipTaskbar).toBe(true);
+    expect(winOpts.focusable).toBe(true);
+    expect(winOpts.minimizable).toBe(false);
+    expect(winOpts.maximizable).toBe(false);
+    expect(winOpts.fullscreenable).toBe(false);
+    expect(winOpts.frame).toBe(false);
+    expect(winOpts.transparent).toBe(true);
+    expect(winOpts.alwaysOnTop).toBe(true);
+    expect(winOpts.show).toBe(false);
+    expect(winOpts.backgroundColor).toBe('#00000000');
+    expect(winOpts.x).toBe(1200);
+    expect(winOpts.y).toBe(700);
+    expect(winOpts.width).toBe(84);
+    expect(winOpts.height).toBe(84);
+
+    const macOpts = buildDesktopMountWindowOptions('darwin', bounds);
+    expect(macOpts.type).toBe('panel');
+    expect(macOpts.skipTaskbar).toBe(true);
+
+    const linuxOpts = buildDesktopMountWindowOptions('linux', bounds);
+    expect('type' in linuxOpts).toBe(false);
+    expect(linuxOpts.skipTaskbar).toBe(true);
+  });
+
+  it('enforces skipTaskbar safely on null, destroyed, and live windows', () => {
+    enforceAuxiliaryWindowSkipTaskbar(null);
+    enforceAuxiliaryWindowSkipTaskbar(undefined);
+
+    const destroyedCalls: boolean[] = [];
+    enforceAuxiliaryWindowSkipTaskbar({
+      isDestroyed: () => true,
+      setSkipTaskbar: (skip) => destroyedCalls.push(skip),
+    });
+    expect(destroyedCalls).toEqual([]);
+
+    const liveCalls: boolean[] = [];
+    enforceAuxiliaryWindowSkipTaskbar({
+      isDestroyed: () => false,
+      setSkipTaskbar: (skip) => liveCalls.push(skip),
+    });
+    expect(liveCalls).toEqual([true]);
+  });
+
+  it('avoids redundant setFocusable calls and re-asserts skipTaskbar after focusable transitions', () => {
+    const redundantCalls: string[] = [];
+    setAuxiliaryWindowFocusable(
+      {
+        isDestroyed: () => false,
+        isFocusable: () => true,
+        setFocusable: (v) => redundantCalls.push(`focusable:${v}`),
+        setSkipTaskbar: (v) => redundantCalls.push(`skipTaskbar:${v}`),
+      },
+      true,
+    );
+    expect(redundantCalls).toEqual(['skipTaskbar:true']);
+
+    const transitionCalls: string[] = [];
+    setAuxiliaryWindowFocusable(
+      {
+        isDestroyed: () => false,
+        isFocusable: () => false,
+        setFocusable: (v) => transitionCalls.push(`focusable:${v}`),
+        setSkipTaskbar: (v) => transitionCalls.push(`skipTaskbar:${v}`),
+      },
+      true,
+    );
+    expect(transitionCalls).toEqual(['focusable:true', 'skipTaskbar:true']);
   });
 });

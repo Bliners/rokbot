@@ -145,14 +145,18 @@ import {
 } from './asset-cache.js';
 import { DiskMediaRangeCache } from './media-range-cache.js';
 import {
+  buildDesktopMountWindowOptions,
   buildFramelessChromeOptions,
   buildPopoutWindowOptions,
   buildRendererAppUrl,
   buildSpotlightWindowOptions,
   clampSpotlightDragPosition,
   computeSpotlightBounds,
+  enforceAuxiliaryWindowSkipTaskbar,
   getSurfaceBackgroundColor,
   getTitleBarOverlayOptions,
+  resolveFloatingOverlayWindowType,
+  setAuxiliaryWindowFocusable,
   WindowStateStore,
 } from './window-state.js';
 
@@ -1758,6 +1762,12 @@ async function main(): Promise<void> {
     return false;
   };
 
+  const attachAuxiliarySkipTaskbarGuards = (win: BrowserWindow) => {
+    enforceAuxiliaryWindowSkipTaskbar(win);
+    win.on('show', () => enforceAuxiliaryWindowSkipTaskbar(win));
+    win.on('focus', () => enforceAuxiliaryWindowSkipTaskbar(win));
+  };
+
   const attachWindowNavigationAndState = (win: BrowserWindow) => {
     win.on('maximize', () => pushWindowState(win));
     win.on('unmaximize', () => pushWindowState(win));
@@ -2042,6 +2052,7 @@ async function main(): Promise<void> {
     attachWindowNavigationAndState(win);
 
     win.on('show', () => {
+      enforceAuxiliaryWindowSkipTaskbar(win);
       suspendDesktopMountForSpotlight();
     });
 
@@ -2099,6 +2110,7 @@ async function main(): Promise<void> {
     for (const d of displaysList) {
       let win = screenPickOverlays.get(d.id);
       if (!win || win.isDestroyed()) {
+        const overlayWindowType = resolveFloatingOverlayWindowType(process.platform);
         win = new BrowserWindow({
           x: d.bounds.x,
           y: d.bounds.y,
@@ -2117,7 +2129,7 @@ async function main(): Promise<void> {
           focusable: true,
           acceptFirstMouse: true,
           show: false,
-          ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
+          ...(overlayWindowType ? { type: overlayWindowType } : {}),
           webPreferences: {
             preload: preloadPath,
             contextIsolation: true,
@@ -2125,6 +2137,7 @@ async function main(): Promise<void> {
             sandbox: true,
           },
         });
+        attachAuxiliarySkipTaskbarGuards(win);
         if (process.platform === 'darwin') {
           win.setAlwaysOnTop(true, 'pop-up-menu', 1);
           win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -2403,6 +2416,7 @@ async function main(): Promise<void> {
     const area = getActiveDisplayWorkArea();
     const width = 420;
     const height = 276;
+    const overlayWindowType = resolveFloatingOverlayWindowType(process.platform);
     const win = new BrowserWindow({
       x: Math.round(area.x + area.width - width - 20),
       y: Math.round(area.y + 20),
@@ -2412,13 +2426,16 @@ async function main(): Promise<void> {
       transparent: true,
       alwaysOnTop: true,
       resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
       skipTaskbar: true,
       hasShadow: false,
       roundedCorners: false,
       acceptFirstMouse: true,
       show: false,
       backgroundColor: '#00000000',
-      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
+      ...(overlayWindowType ? { type: overlayWindowType } : {}),
       webPreferences: {
         preload: preloadPath,
         contextIsolation: true,
@@ -2426,6 +2443,7 @@ async function main(): Promise<void> {
         sandbox: true,
       },
     });
+    attachAuxiliarySkipTaskbarGuards(win);
     if (process.platform === 'darwin') {
       win.setAlwaysOnTop(true, 'pop-up-menu', 3);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -2497,22 +2515,12 @@ async function main(): Promise<void> {
     const width = DESKTOP_MOUNT_COMPACT_SIZE;
     const height = DESKTOP_MOUNT_COMPACT_SIZE;
     const win = new BrowserWindow({
-      x: anchor.x,
-      y: anchor.y,
-      width,
-      height,
-      frame: false,
-      transparent: true,
-      alwaysOnTop: true,
-      focusable: true,
-      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
-      skipTaskbar: true,
-      hasShadow: false,
-      resizable: false,
-      roundedCorners: false,
-      acceptFirstMouse: true,
-      show: false,
-      backgroundColor: '#00000000',
+      ...buildDesktopMountWindowOptions(process.platform, {
+        x: anchor.x,
+        y: anchor.y,
+        width,
+        height,
+      }),
       webPreferences: {
         preload: preloadPath,
         contextIsolation: true,
@@ -2520,6 +2528,7 @@ async function main(): Promise<void> {
         sandbox: true,
       },
     });
+    attachAuxiliarySkipTaskbarGuards(win);
     if (process.platform === 'darwin') {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -2566,6 +2575,7 @@ async function main(): Promise<void> {
     });
     if (typeof win.showInactive === 'function') win.showInactive();
     else win.show();
+    enforceAuxiliaryWindowSkipTaskbar(win);
     broadcastDesktopMountState();
     return { ...currentDesktopMountState };
   };
@@ -2593,6 +2603,7 @@ async function main(): Promise<void> {
     ) {
       if (typeof desktopMountWindow.showInactive === 'function') desktopMountWindow.showInactive();
       else desktopMountWindow.show();
+      enforceAuxiliaryWindowSkipTaskbar(desktopMountWindow);
     }
   };
 
@@ -2621,6 +2632,7 @@ async function main(): Promise<void> {
     );
     callBarAnchor = initialPos;
     callBarVerticalAlign = 'top';
+    const overlayWindowType = resolveFloatingOverlayWindowType(process.platform);
     const win = new BrowserWindow({
       x: initialPos.x,
       y: initialPos.y,
@@ -2630,10 +2642,13 @@ async function main(): Promise<void> {
       transparent: true,
       alwaysOnTop: true,
       focusable: false,
-      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
+      ...(overlayWindowType ? { type: overlayWindowType } : {}),
       skipTaskbar: true,
       hasShadow: false,
       resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
       roundedCorners: false,
       acceptFirstMouse: true,
       show: false,
@@ -2645,6 +2660,7 @@ async function main(): Promise<void> {
         sandbox: true,
       },
     });
+    attachAuxiliarySkipTaskbarGuards(win);
     if (process.platform === 'darwin') {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -2672,6 +2688,7 @@ async function main(): Promise<void> {
     const height = 58;
     const x = Math.round(area.x + (area.width - width) / 2);
     const y = Math.round(area.y + area.height - height - 22);
+    const overlayWindowType = resolveFloatingOverlayWindowType(process.platform);
     const win = new BrowserWindow({
       x,
       y,
@@ -2681,9 +2698,13 @@ async function main(): Promise<void> {
       transparent: true,
       alwaysOnTop: true,
       focusable: false,
+      ...(overlayWindowType ? { type: overlayWindowType } : {}),
       skipTaskbar: true,
       hasShadow: false,
       resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
       roundedCorners: false,
       acceptFirstMouse: true,
       show: false,
@@ -2695,6 +2716,7 @@ async function main(): Promise<void> {
         sandbox: true,
       },
     });
+    attachAuxiliarySkipTaskbarGuards(win);
     if (process.platform === 'darwin') {
       win.setAlwaysOnTop(true, 'floating');
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -3544,9 +3566,10 @@ async function main(): Promise<void> {
       });
       if (size?.focusable === true) {
         desktopMountMenuOpen = true;
-        desktopMountWindow.setFocusable(true);
+        setAuxiliaryWindowFocusable(desktopMountWindow, true);
         desktopMountWindow.show();
         desktopMountWindow.focus();
+        enforceAuxiliaryWindowSkipTaskbar(desktopMountWindow);
       } else if (size?.focusable === false) {
         desktopMountMenuOpen = false;
         if (desktopMountWindow.isFocused()) {
@@ -3655,6 +3678,7 @@ async function main(): Promise<void> {
       win.setIgnoreMouseEvents(true, { forward: true });
       if (typeof win.showInactive === 'function') win.showInactive();
       else win.show();
+      enforceAuxiliaryWindowSkipTaskbar(win);
     }
     broadcastCallBarState();
     return { ...currentCallBarState };
@@ -3665,7 +3689,7 @@ async function main(): Promise<void> {
       if (callBarWindow.isFocused()) {
         callBarWindow.blur();
       }
-      callBarWindow.setFocusable(false);
+      setAuxiliaryWindowFocusable(callBarWindow, false);
       const area = getActiveDisplayWorkArea();
       const clamped = clampCallBarPosition(
         callBarAnchor?.x,
@@ -3738,14 +3762,15 @@ async function main(): Promise<void> {
       });
       if (payload?.focusable === true) {
         callBarWindow.setIgnoreMouseEvents(false);
-        callBarWindow.setFocusable(true);
+        setAuxiliaryWindowFocusable(callBarWindow, true);
         callBarWindow.show();
         callBarWindow.focus();
+        enforceAuxiliaryWindowSkipTaskbar(callBarWindow);
       } else if (payload?.focusable === false) {
         if (callBarWindow.isFocused()) {
           callBarWindow.blur();
         }
-        callBarWindow.setFocusable(false);
+        setAuxiliaryWindowFocusable(callBarWindow, false);
       }
       return {
         x: next.x,
