@@ -103,7 +103,7 @@ if [ "$MANUAL_SIGN" -eq 1 ]; then
     -derivedDataPath "$DERIVED_DIR" \
     -archivePath "$ARCHIVE_PATH" \
     DEVELOPMENT_TEAM="$TEAM_ID" \
-    "${ARCHIVE_EXTRA[@]}" \
+    ${ARCHIVE_EXTRA[@]+"${ARCHIVE_EXTRA[@]}"} \
     CODE_SIGN_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY="" >"$ARCHIVE_LOG" 2>&1; then
@@ -129,7 +129,7 @@ else
     -authenticationKeyID "$API_KEY_ID" \
     -authenticationKeyIssuerID "$API_ISSUER" \
     DEVELOPMENT_TEAM="$TEAM_ID" \
-    "${ARCHIVE_EXTRA[@]}" >"$ARCHIVE_LOG" 2>&1; then
+    ${ARCHIVE_EXTRA[@]+"${ARCHIVE_EXTRA[@]}"} >"$ARCHIVE_LOG" 2>&1; then
     tail -n 60 "$ARCHIVE_LOG" >&2
     exit 1
   fi
