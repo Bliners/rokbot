@@ -120,7 +120,8 @@ enum class SettingsSubpageRoute(val route: String) {
     CONNECTORS("connectors"),
     INPUT_SUGGESTIONS("input_suggestions"),
     ACCOUNT_PROFILE("account_profile"),
-    MODELS("models")
+    MODELS("models"),
+    DIAGNOSTICS("diagnostics")
 }
 
 internal fun friendlySoundLabel(soundKey: String, isZh: Boolean): String {

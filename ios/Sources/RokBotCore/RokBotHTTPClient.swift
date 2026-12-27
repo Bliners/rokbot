@@ -151,6 +151,28 @@ public actor RokBotHTTPClient {
         transport.resetConnections()
     }
 
+    /// Low-level request helper for network diagnostics. Never triggers unauthorized auto-signout hooks.
+    public func diagnosticRawRequest(
+        method: String,
+        path: String,
+        body: Data? = nil,
+        contentType: String? = nil,
+        timeout: TimeInterval = 5,
+        requiresAuth: Bool = true
+    ) async throws -> (Data, HTTPURLResponse) {
+        var req = try buildRequest(
+            method: method,
+            path: path,
+            body: body,
+            requiresAuth: requiresAuth && (token?.isEmpty == false),
+            timeout: timeout
+        )
+        if let contentType {
+            req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        }
+        return try await transport.data(for: req)
+    }
+
     // MARK: - Connection & Pairing (§1)
 
     public func checkHealth(hostURL: URL) async throws -> HealthStatus {

@@ -690,6 +690,11 @@ class MainActivity : ComponentActivity() {
                     navController.navigate("pairing?host=&username=&password=")
                     return
                 }
+                "diagnostics", "diagnostic" -> {
+                    navController.navigate("settings?anchor=diagnostics")
+                    navController.navigate("settings/sub/${SettingsSubpageRoute.DIAGNOSTICS.route}")
+                    return
+                }
                 "appearance", "theme" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.APPEARANCE.route}")
@@ -932,6 +937,9 @@ private fun RokBotNavHost(
                         launchSingleTop = true
                     }
                 },
+                onOpenDiagnostics = {
+                    navController.navigate("settings/sub/${SettingsSubpageRoute.DIAGNOSTICS.route}")
+                },
                 scrollPositionHolder = homeScrollPositionHolder
             )
         }
@@ -1012,6 +1020,9 @@ private fun RokBotNavHost(
                     initialOpenSearch = openSearch,
                     onConsumeJump = { token ->
                         entry.savedStateHandle["consumed_jump_token"] = token
+                    },
+                    onOpenDiagnostics = {
+                        navController.navigate("settings/sub/${SettingsSubpageRoute.DIAGNOSTICS.route}")
                     }
                 )
             }
@@ -1423,6 +1434,11 @@ private fun RokBotNavHost(
                         repository = repository,
                         onBack = buttonOrSystemBack
                     )
+                    SettingsSubpageRoute.DIAGNOSTICS.route -> DiagnosticsSubpage(
+                        repository = repository,
+                        onBack = buttonOrSystemBack,
+                        onOpenPairing = { navController.navigate("pairing?host=&username=&password=") }
+                    )
                 }
             }
         }
@@ -1792,6 +1808,7 @@ private fun UnderlyingRoutePreview(
                 SettingsSubpageRoute.INPUT_SUGGESTIONS.route -> InputSuggestionsSubpage(repository) {}
                 SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository = repository, onBack = {})
                 SettingsSubpageRoute.MODELS.route -> ModelSettingsSubpage(repository = repository, onBack = {})
+                SettingsSubpageRoute.DIAGNOSTICS.route -> DiagnosticsSubpage(repository = repository, onBack = {}, onOpenPairing = {})
             }
         }
         routePattern.startsWith("agent-exchange/") -> {

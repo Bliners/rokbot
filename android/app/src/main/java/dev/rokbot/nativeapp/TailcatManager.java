@@ -973,6 +973,16 @@ public final class TailcatManager {
         return current.path;
     }
 
+    public JSONObject getLiveStatusJson(Context context) {
+        if (context == null || !Storage.isTailcatEnabled(context)) return null;
+        TunnelSession current;
+        synchronized (lock) {
+            current = active;
+        }
+        if (current == null) return null;
+        return parseJson(TailcatBridge.safeStatus(current.handle));
+    }
+
     public void clear() {
         TunnelSession old;
         synchronized (lock) {

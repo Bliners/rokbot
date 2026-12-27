@@ -90,7 +90,7 @@ struct SettingsView: View {
     }
 
     enum SettingsPage: String, Hashable {
-        case account, usage, autoReview, plugins, connectors, avatarStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, updates, about
+        case account, usage, autoReview, plugins, connectors, avatarStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, diagnostics, updates, about
     }
 
     private var accountDisplayName: String {
@@ -404,6 +404,14 @@ struct SettingsView: View {
 
                                 RokBotDivider()
 
+                                navRow(title: L10n.t("运行诊断", "Run Diagnostics"), icon: "waveform.path.ecg", palette: p) {
+                                    path.append(.diagnostics)
+                                }
+                                .id("diagnostics")
+                                .background(highlightBg("diagnostics", palette: p))
+
+                                RokBotDivider()
+
                                 navRow(title: L10n.t("更新", "Updates"), icon: "arrow.down.circle", palette: p) {
                                     path.append(.updates)
                                 }
@@ -459,6 +467,9 @@ struct SettingsView: View {
                             let anchor = Self.resolveScrollAnchor(rawAnchor)
                             highlightedAnchor = anchor
                             withAnimation { proxy.scrollTo(anchor, anchor: .center) }
+                            if rawDest == nil && anchor == "diagnostics" && path.isEmpty {
+                                path.append(.diagnostics)
+                            }
                             Task {
                                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                                 highlightedAnchor = nil
@@ -639,7 +650,8 @@ struct SettingsView: View {
             )
         case .language: LanguageSettingsView(session: session)
         case .haptics: HapticsSettingsView(session: session)
-        case .connection: ConnectionSettingsView(session: session) { dismiss() }
+        case .connection: ConnectionSettingsView(session: session, onOpenDiagnostics: { path.append(.diagnostics) }) { dismiss() }
+        case .diagnostics: DiagnosticsSettingsView(session: session)
         case .updates: UpdatesSettingsView(session: session)
         case .about: AboutSettingsView(session: session, onReplayOnboarding: { dismiss() })
         }
@@ -5855,6 +5867,7 @@ private struct MigrateSettingsView: View {
 
 private struct ConnectionSettingsView: View {
     @Bindable var session: AppSessionViewModel
+    var onOpenDiagnostics: (() -> Void)? = nil
     let onRevoked: () -> Void
     @State private var showRevokeConfirm = false
     @State private var revokeError: String? = nil
@@ -5868,6 +5881,14 @@ private struct ConnectionSettingsView: View {
                 LabeledContent(L10n.t("链路", "Route"), value: session.routeMode ?? "direct")
                 LabeledContent(L10n.t("实时流", "Stream"), value: session.connectionState.rawValue)
                 LabeledContent(L10n.t("设备 ID", "Device ID"), value: session.hostProfile?.deviceId ?? "-")
+                if let onOpenDiagnostics {
+                    Button {
+                        RokBotHaptics.lightClick()
+                        onOpenDiagnostics()
+                    } label: {
+                        Label(L10n.t("运行诊断", "Run Diagnostics"), systemImage: "waveform.path.ecg")
+                    }
+                }
             }
             Section(L10n.t("账号安全", "Security")) {
                 Button(L10n.t("修改密码", "Change Password")) {
@@ -6281,5 +6302,336 @@ struct AboutSettingsView: View {
             }
         }
         .navigationTitle(L10n.t("关于", "About"))
+    }
+}
+
+// MARK: - DiagnosticsSettingsView (4-Category Network Diagnostics & Speedtest)
+
+private struct DiagnosticsSettingsView: View {
+    @Bindable var session: AppSessionViewModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var report: NetworkDiagnosticsReport? = nil
+    @State private var diagRunning = false
+    @State private var speedtest: SpeedtestReport? = nil
+    @State private var speedRunning = false
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+    }
+
+    var body: some View {
+        let p = RokBotPalette.forScheme(scheme)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                CircleIconButton(systemName: "chevron.left", accessibilityLabel: L10n.t("返回", "Back")) {
+                    dismiss()
+                }
+                Text(L10n.t("运行诊断", "Run Diagnostics"))
+                    .font(.system(size: RokBotType.headerTitleSize, weight: RokBotType.headerTitleWeight))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+            }
+            .padding(.horizontal, RokBotPad.headerHorizontal)
+            .padding(.vertical, RokBotPad.headerVertical)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. Overview card
+                    RokBotCardGroup {
+                        diagKvRow("Host", value: session.hostProfile?.gatewayUrl ?? "—", monospace: false, palette: p)
+                        RokBotDivider()
+                        diagKvRow(L10n.t("连接路由", "Route"), value: report?.route ?? session.routeMode ?? "direct", palette: p)
+                        RokBotDivider()
+                        diagKvRow(L10n.t("实时事件流", "SSE Stream"), value: session.connectionState.rawValue, palette: p)
+                        RokBotDivider()
+                        diagKvRow(L10n.t("设备 ID", "Device ID"), value: session.hostProfile?.deviceId ?? "—", palette: p)
+                        RokBotDivider()
+                        diagKvRow(
+                            L10n.t("客户端 / Host 版本", "App / Host"),
+                            value: "v\(appVersion) / \(report?.hostVersion ?? "—")",
+                            palette: p
+                        )
+                    }
+
+                    // 2. Actions
+                    HStack(spacing: 10) {
+                        Button {
+                            RokBotHaptics.lightClick()
+                            Task { await runDiagnostics() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if diagRunning {
+                                    ProgressView().scaleEffect(0.75).tint(p.accentText)
+                                } else {
+                                    Image(systemName: "bolt.fill").font(.system(size: 13))
+                                }
+                                Text(diagRunning ? L10n.t("诊断中…", "Running…") : L10n.t("四维网络诊断", "Run Diagnostics"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.accentText)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(diagRunning ? p.accent.opacity(0.6) : p.accent)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(diagRunning)
+
+                        Button {
+                            RokBotHaptics.lightClick()
+                            Task { await runSpeedtest() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if speedRunning {
+                                    ProgressView().scaleEffect(0.75).tint(p.textPrimary)
+                                } else {
+                                    Image(systemName: "speedometer").font(.system(size: 13))
+                                }
+                                Text(speedRunning ? L10n.t("测速中…", "Testing…") : L10n.t("延迟与测速", "Speedtest"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(p.bgCard)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(speedRunning)
+                    }
+
+                    if report != nil {
+                        Button {
+                            copyReport()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.on.doc").font(.system(size: 13))
+                                Text(L10n.t("复制诊断报告（已脱敏）", "Copy Redacted Report"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .background(p.bgCard)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // 3. Recovery hint when API probe fails
+                    if let rep = report, !rep.api.ok {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(p.danger)
+                                Text(L10n.t("连接排查建议", "Troubleshooting Hint"))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(p.textPrimary)
+                            }
+                            Text(hintText(for: rep))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(p.textSecondary)
+                            Button {
+                                RokBotHaptics.lightClick()
+                                session.reconnectNow()
+                            } label: {
+                                Text(session.isManualReconnecting ? L10n.t("重连中…", "Retrying…") : L10n.t("重试连接", "Retry"))
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(p.danger)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(session.isManualReconnecting)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.danger.opacity(scheme == .dark ? 0.16 : 0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.danger.opacity(0.32), lineWidth: 1))
+                    }
+
+                    // 4. 4-Category Diagnostic Report
+                    if let rep = report {
+                        Text(L10n.t("四维网络诊断结果", "4-Category Diagnostics"))
+                            .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
+                            .foregroundStyle(p.textSecondary)
+                            .padding(.leading, 6)
+
+                        VStack(spacing: 8) {
+                            diagCategoryCard("API", result: rep.api, palette: p)
+                            diagCategoryCard("SSE", result: rep.sse, palette: p)
+                            diagCategoryCard("Voice WS", result: rep.voiceWs, palette: p)
+                            diagCategoryCard(
+                                "Latency",
+                                result: DiagnosticCategoryResult(
+                                    ok: rep.latency.ok,
+                                    status: nil,
+                                    latencyMs: rep.latency.latencyMs,
+                                    detail: rep.latency.detail
+                                ),
+                                palette: p
+                            )
+                        }
+                    }
+
+                    // 5. Speedtest results
+                    if let st = speedtest {
+                        Text(L10n.t("测速结果", "Speedtest"))
+                            .font(.system(size: RokBotType.sectionLabelSize, weight: RokBotType.sectionLabelWeight))
+                            .foregroundStyle(p.textSecondary)
+                            .padding(.leading, 6)
+
+                        if st.ok {
+                            HStack(spacing: 8) {
+                                speedTile(L10n.t("延迟", "Ping"), value: "\(st.rttMs) ms", palette: p)
+                                speedTile(L10n.t("下载", "Download"), value: st.downloadMbps.map { "\($0) Mbps" } ?? "—", palette: p)
+                                speedTile(L10n.t("上传", "Upload"), value: st.uploadMbps.map { "\($0) Mbps" } ?? "—", palette: p)
+                            }
+                            .padding(12)
+                            .background(p.bgCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
+                        } else {
+                            Text(L10n.t("测速失败：\(st.error ?? "不可达")", "Speedtest failed: \(st.error ?? "unreachable")"))
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.danger)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(p.bgCard)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(p.border, lineWidth: 1))
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 32)
+            }
+        }
+        .background((scheme == .dark ? p.bgPaper : p.bgSidebar).ignoresSafeArea())
+        .navigationBarBackButtonHidden(true)
+        .enableInteractivePopGesture()
+        .task {
+            if report == nil {
+                await runDiagnostics()
+            }
+        }
+    }
+
+    private func runDiagnostics() async {
+        guard !diagRunning else { return }
+        diagRunning = true
+        let rep = await RokBotNetworkDiagnostics.run(
+            http: session.http,
+            sseState: session.connectionState,
+            routeMode: session.routeMode
+        )
+        report = rep
+        diagRunning = false
+        if rep.ok { RokBotHaptics.confirm() } else { RokBotHaptics.reject() }
+    }
+
+    private func runSpeedtest() async {
+        guard !speedRunning else { return }
+        speedRunning = true
+        let res = await RokBotNetworkDiagnostics.runSpeedtest(http: session.http)
+        speedtest = res
+        speedRunning = false
+        if res.ok {
+            RokBotHaptics.confirm()
+        } else {
+            RokBotHaptics.reject()
+            session.showToast(L10n.t("测速失败：\(res.error ?? "不可达")", "Speedtest failed: \(res.error ?? "unreachable")"))
+        }
+    }
+
+    private func copyReport() {
+        guard let current = report else { return }
+        let text = RokBotNetworkDiagnostics.formatReportText(
+            current,
+            speedtest: speedtest,
+            appVersion: appVersion,
+            deviceId: session.hostProfile?.deviceId
+        )
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #endif
+        RokBotHaptics.confirm()
+        session.showToast(L10n.t("已复制诊断报告", "Diagnostics report copied"))
+    }
+
+    private func hintText(for rep: NetworkDiagnosticsReport) -> String {
+        if rep.api.status == 401 || rep.api.status == 403 {
+            return L10n.t(
+                "服务器可达，但设备登录凭证已失效（HTTP \(rep.api.status ?? 401)）。请重新登录配对。",
+                "Host is reachable, but this device session was rejected (HTTP \(rep.api.status ?? 401)). Please sign in again."
+            )
+        }
+        return L10n.t(
+            "当前无法访问 Host。请检查本机网络、Host 服务状态、中继服务器，以及代理或防火墙设置。",
+            "Unable to reach Host. Check device network, Host status, relay server, or proxy/firewall settings."
+        )
+    }
+
+    private func diagKvRow(_ label: String, value: String, monospace: Bool = true, palette p: RokBotPalette) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 13.5))
+                .foregroundStyle(p.textSecondary)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(monospace ? .system(size: 12.5, weight: .medium, design: .monospaced) : .system(size: 13, weight: .medium))
+                .foregroundStyle(p.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func diagCategoryCard(_ label: String, result: DiagnosticCategoryResult, palette p: RokBotPalette) -> some View {
+        let tone = result.ok ? p.success : p.danger
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(label)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                Text("\(result.ok ? "OK" : "FAIL") · \(result.latencyMs)ms")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(tone)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(tone.opacity(0.14))
+                    .clipShape(Capsule())
+            }
+            Text(RokBotNetworkDiagnostics.redact(result.detail))
+                .font(.system(size: 12.5))
+                .foregroundStyle(p.textSecondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
+    }
+
+    private func speedTile(_ label: String, value: String, palette p: RokBotPalette) -> some View {
+        VStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(p.textMuted)
+            Text(value)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundStyle(p.textPrimary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 6)
+        .background(p.bgSurface2)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

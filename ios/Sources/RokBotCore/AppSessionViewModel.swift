@@ -338,6 +338,8 @@ public enum RokBotDeepLink: Sendable, Equatable {
             return "context"
         case "connection", "pairing":
             return "connection"
+        case "diagnostics", "diagnostic":
+            return "diagnostics"
         case "account", "profile":
             return "account"
         default:
@@ -404,6 +406,8 @@ public final class AppSessionViewModel {
     /// Injected by the iOS app target to trigger `WidgetCenter.shared.reloadTimelines(ofKind:)`.
     public var onWidgetDeckUpdated: (@MainActor @Sendable () -> Void)?
     public private(set) var shouldShowOfflineUI: Bool = false
+    public private(set) var isManualReconnecting: Bool = false
+    public private(set) var lastReconnectError: String? = nil
     public static let foregroundOfflineGraceSeconds: TimeInterval = 8.0
     public var activeChatAgentId: String? {
         didSet {
@@ -1250,7 +1254,21 @@ public final class AppSessionViewModel {
             shouldShowOfflineUI = false
             return
         }
-        if state == .connected || (!isStale && state == .connecting) {
+        if state == .connected {
+            if !isManualReconnecting && lastReconnectError == nil {
+                offlineGraceTask?.cancel()
+                offlineGraceTask = nil
+                shouldShowOfflineUI = false
+            }
+            return
+        }
+        if isManualReconnecting || lastReconnectError != nil {
+            offlineGraceTask?.cancel()
+            offlineGraceTask = nil
+            shouldShowOfflineUI = true
+            return
+        }
+        if !isStale && state == .connecting {
             offlineGraceTask?.cancel()
             offlineGraceTask = nil
             shouldShowOfflineUI = false
@@ -1275,7 +1293,40 @@ public final class AppSessionViewModel {
     func markConnectionHealthy() {
         offlineGraceTask?.cancel()
         offlineGraceTask = nil
+        isManualReconnecting = false
+        lastReconnectError = nil
         shouldShowOfflineUI = false
+    }
+
+    public static func humanizeReconnectError(_ error: Error) -> String {
+        if let rokErr = error as? RokBotError {
+            if rokErr.statusCode == 401 || rokErr.statusCode == 403 {
+                return L10n.t("登录凭证已失效，请重新登录", "Session expired, please sign in again")
+            }
+            if let code = rokErr.statusCode {
+                return L10n.t("服务器返回 HTTP \(code)", "Host returned HTTP \(code)")
+            }
+            let msg = rokErr.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            return msg.isEmpty ? L10n.t("无法连接到 Host", "Unable to reach Host") : String(msg.prefix(120))
+        }
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .timedOut:
+                return L10n.t("连接超时", "Connection timed out")
+            case .cannotFindHost, .dnsLookupFailed:
+                return L10n.t("域名解析失败", "DNS lookup failed")
+            case .cannotConnectToHost:
+                return L10n.t("服务器拒绝连接或不可达", "Connection refused or unreachable")
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                return L10n.t("当前网络不可用", "Network unavailable")
+            case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid, .secureConnectionFailed:
+                return L10n.t("TLS/证书校验失败", "TLS handshake failed")
+            default:
+                break
+            }
+        }
+        let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return msg.isEmpty ? L10n.t("无法连接到 Host", "Unable to reach Host") : String(msg.prefix(120))
     }
 
     public func handleScenePhase(_ phase: ScenePhase) {
@@ -1341,17 +1392,51 @@ public final class AppSessionViewModel {
     }
 
     public func reconnectNow() {
+        guard !isManualReconnecting else { return }
         scenePhaseTask?.cancel()
         scenePhaseTask = nil
         offlineGraceTask?.cancel()
         offlineGraceTask = nil
+        isManualReconnecting = true
+        lastReconnectError = nil
+        shouldShowOfflineUI = true
         scenePhaseTask = Task { [weak self] in
             guard let self else { return }
             await self.http.resetConnectionsForForegroundResume()
             await self.mainSSE?.resume(resetSession: true)
             await self.notifSSE?.resume(resetSession: true)
+            let baseURL = await self.http.currentBaseURL() ?? self.hostProfile.flatMap { URL(string: $0.gatewayUrl) }
+            guard let targetURL = baseURL else {
+                self.isManualReconnecting = false
+                let reason = L10n.t("未配置 Host 地址", "No Host URL configured")
+                self.lastReconnectError = reason
+                self.shouldShowOfflineUI = true
+                RokBotHaptics.reject()
+                self.showToast(L10n.t("未连接到 Host：\(reason)", "Could not connect to Host: \(reason)"))
+                return
+            }
+            do {
+                _ = try await self.http.checkHealth(hostURL: targetURL)
+            } catch {
+                guard !Task.isCancelled else {
+                    self.isManualReconnecting = false
+                    return
+                }
+                let reason = Self.humanizeReconnectError(error)
+                self.isManualReconnecting = false
+                self.lastReconnectError = reason
+                self.shouldShowOfflineUI = true
+                RokBotHaptics.reject()
+                self.showToast(L10n.t("未连接到 Host：\(reason)", "Could not connect to Host: \(reason)"))
+                return
+            }
             await self.refreshAll()
             await self.processOutboxQueue(ignoreBackoff: true)
+            self.isManualReconnecting = false
+            self.lastReconnectError = nil
+            self.markConnectionHealthy()
+            RokBotHaptics.confirm()
+            self.showToast(L10n.t("已重新连接到 Host", "Reconnected to Host"))
         }
     }
 

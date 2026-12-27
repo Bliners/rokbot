@@ -942,14 +942,20 @@ private struct ChatContentView: View {
                     }
 
                     // Offline / Reconnecting Retry Banner above composer (only after 8s grace period)
-                    if !vm.isMultiSelectMode && session.shouldShowOfflineUI {
+                    if !vm.isMultiSelectMode && (session.shouldShowOfflineUI || session.isManualReconnecting || session.lastReconnectError != nil) {
                         OfflineConnectionBanner(
                             state: session.connectionState,
+                            isManualReconnecting: session.isManualReconnecting,
+                            lastError: session.lastReconnectError,
                             palette: p,
                             onRetry: {
                                 RokBotHaptics.lightClick()
                                 session.reconnectNow()
-                                Task { await vm.loadInitialWindow() }
+                            },
+                            onOpenDiagnostics: {
+                                RokBotHaptics.lightClick()
+                                session.settingsDeepLinkAnchor = "diagnostics"
+                                session.isSettingsPresented = true
                             }
                         )
                         .transition(.opacity.combined(with: .offset(y: 3)))
@@ -4149,38 +4155,61 @@ private struct FailedSendsBanner: View {
 
 private struct OfflineConnectionBanner: View {
     let state: SSEConnectionState
+    var isManualReconnecting: Bool = false
+    var lastError: String? = nil
     let palette: RokBotPalette
     let onRetry: () -> Void
+    var onOpenDiagnostics: (() -> Void)? = nil
 
     var body: some View {
-        let isReconnecting = (state == .connecting)
+        let isReconnecting = isManualReconnecting || (state == .connecting)
+        let errText = isManualReconnecting ? nil : lastError
+        let hasErr = (errText?.isEmpty == false)
+        let tint = hasErr ? palette.danger : palette.warning
         HStack(spacing: 8) {
             if isReconnecting {
                 ProgressView()
                     .scaleEffect(0.72)
                     .tint(palette.warning)
             } else {
-                Image(systemName: "wifi.slash")
+                Image(systemName: hasErr ? "exclamationmark.triangle.fill" : "wifi.slash")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.warning)
+                    .foregroundStyle(tint)
             }
-            Text(isReconnecting
-                 ? L10n.t("正在重新连接…", "Reconnecting…")
-                 : L10n.t("连接已断开，消息将在恢复后同步", "Offline · Reconnect to sync"))
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(isReconnecting
+                     ? L10n.t("正在重新连接…", "Reconnecting…")
+                     : (hasErr
+                        ? L10n.t("仍未连接到 Host", "Still not connected")
+                        : L10n.t("连接已断开，消息将在恢复后同步", "Offline · Reconnect to sync")))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                if let errText, !errText.isEmpty {
+                    Text(errText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.danger)
+                        .lineLimit(2)
+                }
+            }
             Spacer(minLength: 4)
-            Button(L10n.t("重试", "Retry"), action: onRetry)
+            if let onOpenDiagnostics {
+                Button(L10n.t("诊断", "Diag"), action: onOpenDiagnostics)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.blueAccent)
+                    .buttonStyle(.plain)
+            }
+            Button(isManualReconnecting ? L10n.t("重连中…", "Retrying…") : L10n.t("重试", "Retry"), action: onRetry)
+                .disabled(isManualReconnecting)
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(palette.blueAccent)
+                .foregroundStyle(isManualReconnecting ? tint.opacity(0.6) : palette.blueAccent)
                 .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(palette.warning.opacity(0.10))
+        .background(tint.opacity(0.10))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(palette.warning.opacity(0.3), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(tint.opacity(0.3), lineWidth: 1))
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
     }

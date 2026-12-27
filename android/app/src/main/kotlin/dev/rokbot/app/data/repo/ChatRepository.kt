@@ -38,10 +38,14 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.io.InputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLException
 import kotlin.math.min
 
 internal const val FOREGROUND_OFFLINE_GRACE_MS = 8_000L
@@ -141,11 +145,63 @@ data class OutboxLanesState(
 )
 
 @Immutable
+data class ReconnectFeedback(
+    val connected: Boolean,
+    val detail: String? = null
+)
+
+internal fun humanizeReconnectFailure(
+    err: Throwable?,
+    tailcatEnabled: Boolean,
+    tailcatReachable: Boolean?,
+    isZh: Boolean
+): String {
+    if (err is HostHttpException) {
+        if (err.isUnauthorized) {
+            return if (isZh) "登录凭证已失效，请重新登录" else "Session expired, please sign in again"
+        }
+        return if (isZh) "服务器返回 HTTP ${err.statusCode}" else "Host returned HTTP ${err.statusCode}"
+    }
+    if (tailcatEnabled && tailcatReachable == false) {
+        return if (isZh) {
+            "Tailcat 隧道连接超时（请检查中继或切换公网地址）"
+        } else {
+            "Tailcat tunnel timed out (check relay or switch to direct URL)"
+        }
+    }
+    return when (err) {
+        is UnknownHostException -> if (isZh) "域名解析失败" else "DNS lookup failed"
+        is SocketTimeoutException -> if (isZh) "连接超时" else "Connection timed out"
+        is ConnectException -> if (isZh) "服务器拒绝连接" else "Connection refused"
+        is SSLException -> if (isZh) "TLS/证书校验失败" else "TLS handshake failed"
+        else -> {
+            val raw = err?.message?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                val lower = raw.lowercase()
+                when {
+                    lower.contains("timeout") || lower.contains("timed out") ->
+                        if (isZh) "连接超时" else "Connection timed out"
+                    lower.contains("unable to resolve host") || lower.contains("unknownhost") ->
+                        if (isZh) "域名解析失败" else "DNS lookup failed"
+                    lower.contains("failed to connect") || lower.contains("connection refused") ->
+                        if (isZh) "无法建立连接" else "Connection refused"
+                    else -> raw.take(120)
+                }
+            } else {
+                if (isZh) "无法连接到服务器" else "Unable to reach Host"
+            }
+        }
+    }
+}
+
+@Immutable
 data class HomeUiState(
     val isPaired: Boolean = false,
     val isLoading: Boolean = false,
     val isOffline: Boolean = false,
     val isStaleSnapshot: Boolean = false,
+    val isManualReconnecting: Boolean = false,
+    val reconnectErrorMessage: String? = null,
     val needsModel: Boolean = false,
     val agents: List<AgentSummary> = emptyList(),
     val hostSettings: HostSettings = HostSettings(),
@@ -317,6 +373,9 @@ class ChatRepository(
     private var lastKnownGatewayUrl: String? = null
     private var offlineGraceCheckJob: Job? = null
     private var foregroundRetryRefreshJob: Job? = null
+    private var manualReconnectJob: Job? = null
+    private val _reconnectFeedbackEvents = MutableSharedFlow<ReconnectFeedback>(extraBufferCapacity = 4)
+    val reconnectFeedbackEvents: SharedFlow<ReconnectFeedback> = _reconnectFeedbackEvents.asSharedFlow()
     private var widgetAudioRefreshJob: Job? = null
 
     @Volatile
@@ -1230,7 +1289,9 @@ class ChatRepository(
                 _authExpiredEvents.tryEmit(Unit)
                 _homeState.update { it.copy(isLoading = false, isOffline = true) }
             } else {
-                val inResumeGrace = (System.currentTimeMillis() - lastForegroundResumeAtMs) in 0L until FOREGROUND_OFFLINE_GRACE_MS
+                val inResumeGrace = !_homeState.value.isManualReconnecting &&
+                    _homeState.value.reconnectErrorMessage.isNullOrBlank() &&
+                    (System.currentTimeMillis() - lastForegroundResumeAtMs) in 0L until FOREGROUND_OFFLINE_GRACE_MS
                 if (inResumeGrace && AppContextHolder.isForeground()) {
                     _homeState.update { it.copy(isLoading = false) }
                     scheduleForegroundRetryRefresh()
@@ -1239,7 +1300,9 @@ class ChatRepository(
                 }
             }
         } catch (_: Throwable) {
-            val inResumeGrace = (System.currentTimeMillis() - lastForegroundResumeAtMs) in 0L until FOREGROUND_OFFLINE_GRACE_MS
+            val inResumeGrace = !_homeState.value.isManualReconnecting &&
+                _homeState.value.reconnectErrorMessage.isNullOrBlank() &&
+                (System.currentTimeMillis() - lastForegroundResumeAtMs) in 0L until FOREGROUND_OFFLINE_GRACE_MS
             if (inResumeGrace && AppContextHolder.isForeground()) {
                 _homeState.update { it.copy(isLoading = false) }
                 scheduleForegroundRetryRefresh()
@@ -4082,20 +4145,63 @@ class ChatRepository(
     }
 
     fun reconnectNow() {
+        if (_homeState.value.isManualReconnecting) return
         offlineGraceCheckJob?.cancel()
         foregroundRetryRefreshJob?.cancel()
-        lastForegroundResumeAtMs = System.currentTimeMillis()
-        _homeState.update { it.copy(isLoading = true, isOffline = false) }
-        scope.launch(Dispatchers.IO) {
+        manualReconnectJob?.cancel()
+        _homeState.update {
+            it.copy(
+                isLoading = it.agents.isEmpty(),
+                isOffline = true,
+                isManualReconnecting = true,
+                reconnectErrorMessage = null
+            )
+        }
+        manualReconnectJob = scope.launch(Dispatchers.IO) {
             api.invalidateGatewayCache()
             runCatching { api.okHttpClient.connectionPool.evictAll() }
-            if (Storage.isTailcatEnabled(context)) {
-                runCatching { TailcatManager.get().probeAndRecover(context, 4000, false) }
+            val tailcatEnabled = Storage.isTailcatEnabled(context)
+            val tcProbe = if (tailcatEnabled) {
+                runCatching { TailcatManager.get().probeAndRecover(context, 4000, false) }.getOrNull()
+            } else {
+                null
             }
             eventStream.triggerReconnect(forceRefresh = true)
+            val healthResult = runCatching { api.getHealthWithRoute() }
+            if (healthResult.isFailure) {
+                val isZh = runCatching { Localize.isChinese(context) }.getOrDefault(false)
+                val reason = humanizeReconnectFailure(
+                    err = healthResult.exceptionOrNull(),
+                    tailcatEnabled = tailcatEnabled,
+                    tailcatReachable = tcProbe?.reachable,
+                    isZh = isZh
+                )
+                _homeState.update {
+                    it.copy(
+                        isLoading = false,
+                        isOffline = true,
+                        isManualReconnecting = false,
+                        reconnectErrorMessage = reason
+                    )
+                }
+                _reconnectFeedbackEvents.tryEmit(ReconnectFeedback(connected = false, detail = reason))
+                return@launch
+            }
+            val routeHdr = healthResult.getOrNull()?.second?.takeIf { it.isNotBlank() }
+            _homeState.update {
+                it.copy(
+                    isLoading = false,
+                    isOffline = false,
+                    isStaleSnapshot = false,
+                    isManualReconnecting = false,
+                    reconnectErrorMessage = null,
+                    routeLabel = routeHdr ?: it.routeLabel
+                )
+            }
             launch { runCatching { refreshHomeFromHost() } }
             launch { runCatching { refreshActiveChat(force = true) } }
-            scheduleOutboxRetrySweep(100L)
+            scheduleOutboxRetrySweep(100L, ignoreBackoff = true)
+            _reconnectFeedbackEvents.tryEmit(ReconnectFeedback(connected = true, detail = null))
         }
     }
 
@@ -4358,10 +4464,20 @@ class ChatRepository(
                     lastForegroundResumeAtMs = lastForegroundResumeAtMs
                 )
                 _homeState.update {
-                    it.copy(
-                        connectionState = st,
-                        isOffline = offlineNow
-                    )
+                    val keepOffline = it.isManualReconnecting || !it.reconnectErrorMessage.isNullOrBlank()
+                    if (st == StreamConnectionState.CONNECTED) {
+                        it.copy(
+                            connectionState = st,
+                            isOffline = false,
+                            isManualReconnecting = false,
+                            reconnectErrorMessage = null
+                        )
+                    } else {
+                        it.copy(
+                            connectionState = st,
+                            isOffline = offlineNow || keepOffline
+                        )
+                    }
                 }
                 if (st == StreamConnectionState.CONNECTED) {
                     offlineGraceCheckJob?.cancel()
