@@ -7,6 +7,12 @@ import type { FetchLike } from '../kernel/providers/types.js';
 import { fetchWithTransientRetry, retryTransientAsync } from '../util/fetch-retry.js';
 import { isBlockedIpv4, isBlockedIpv6 } from './link-preview.js';
 import {
+  detectMediaProviderKind,
+  getMediaProviderDescriptor,
+  getSupportedImageAdapters,
+  resolveMediaProviderId,
+} from './media-provider-registry.js';
+import {
   PcmResampler,
   VOICE_PCM_OUTPUT_SAMPLE_RATE,
   WavStreamDecoder,
@@ -129,6 +135,7 @@ export interface VoiceFileConfig {
     speed?: number;
     latency?: string;
     timeoutMs?: number;
+    headers?: Record<string, string>;
   };
   ttsFallbacks?: Array<NonNullable<VoiceFileConfig['tts']>>;
   selection?: {
@@ -196,14 +203,11 @@ export function isImageGenConfigured(dataDir: string): boolean {
   if (!cfg || !Array.isArray(cfg.providers) || !Array.isArray(cfg.models)) {
     return false;
   }
+  const supportedImageAdapters = getSupportedImageAdapters();
   const providerIds = new Set<string>();
   for (const p of cfg.providers) {
     if (!p || typeof p.id !== 'string' || p.enabled === false) continue;
-    if (
-      p.adapter !== 'openai-images' &&
-      p.adapter !== 'chatgpt-codex-images' &&
-      p.adapter !== 'openrouter-images'
-    ) continue;
+    if (!supportedImageAdapters.has(p.adapter)) continue;
     if (!p.baseUrl || isUnreachableLocalSidecarUrl(p.baseUrl)) continue;
     providerIds.add(p.id);
   }
@@ -314,21 +318,37 @@ function resolveTtsApiKey(dataDir: string, cfg: VoiceFileConfig): string {
 }
 
 const FISH_REF_ID_RE = /^[0-9a-f]{32}$/i;
+const LEGACY_BUILTIN_VOICES = new Set([
+  'alloy',
+  'ash',
+  'ballad',
+  'coral',
+  'echo',
+  'fable',
+  'nova',
+  'onyx',
+  'sage',
+  'shimmer',
+  'verse',
+  'castor',
+  'atlas',
+]);
+const LEGACY_BOT_VOICE_ALIASES = new Set(['castor', 'atlas']);
 
 function resolveVoiceTarget(
   cfg: VoiceFileConfig,
   requestedVoice?: string,
 ): { provider: string; referenceId: string; voice: string } {
   const tts = cfg.tts ?? {};
-  const defaultProvider = (tts.provider ?? 'openai').trim().toLowerCase();
-  const isFishDefault =
-    defaultProvider === 'fish' ||
-    /fish\.audio/i.test(tts.endpoint ?? '') ||
-    (tts.endpoint ?? '').endsWith('/v1/tts');
+  // Request format is always determined by the active TTS connection, never by candidate.provider.
+  const connProvider = resolveMediaProviderId(tts.provider, tts.endpoint) || 'openai';
+  const desc = getMediaProviderDescriptor(connProvider);
+  const protocol = desc?.tts?.protocol ?? 'openai-speech';
+  const defaultVoice = desc?.tts?.defaultVoice ?? 'alloy';
   const candidates = Array.isArray(cfg.selection?.candidates) ? cfg.selection!.candidates! : [];
   const needle = (requestedVoice ?? '').trim();
   const configuredRef = tts.referenceId?.trim() || candidates[0]?.referenceId?.trim() || '';
-  const configuredVoice = tts.voice?.trim() || '';
+  const configuredVoice = tts.voice?.trim() || tts.referenceId?.trim() || '';
 
   if (needle && needle.toLowerCase() !== 'auto') {
     const match = candidates.find(
@@ -339,44 +359,64 @@ function resolveVoiceTarget(
         c.name === needle,
     );
     if (match) {
+      const resolvedVal = match.voice?.trim() || match.referenceId?.trim() || match.id.trim();
+      const resolvedRef = match.referenceId?.trim() || resolvedVal;
       return {
-        provider: (match.provider ?? defaultProvider).trim().toLowerCase(),
-        referenceId: match.referenceId?.trim() || '',
-        voice: match.voice?.trim() || match.referenceId?.trim() || match.id,
+        provider: connProvider,
+        referenceId: resolvedRef,
+        voice: resolvedVal,
       };
     }
 
-    if (isFishDefault) {
+    const needleLower = needle.toLowerCase();
+    const isBotAlias = LEGACY_BOT_VOICE_ALIASES.has(needleLower);
+    if (protocol === 'fish-tts') {
       // Pass through valid 32-hex Fish reference IDs, or custom IDs in minimal setups without hex defaults/candidates.
-      if (FISH_REF_ID_RE.test(needle) || (!FISH_REF_ID_RE.test(configuredRef) && candidates.length === 0)) {
+      if (
+        FISH_REF_ID_RE.test(needle) ||
+        (!FISH_REF_ID_RE.test(configuredRef) && candidates.length === 0 && !isBotAlias)
+      ) {
         return {
-          provider: defaultProvider,
+          provider: connProvider,
           referenceId: needle,
           voice: needle,
         };
       }
-    } else if (candidates.length === 0 && !(needle.toLowerCase() === 'alloy' && configuredVoice && configuredVoice.toLowerCase() !== 'alloy')) {
-      return {
-        provider: defaultProvider,
-        referenceId: configuredRef,
-        voice: needle,
-      };
+    } else {
+      const modelUsesCustomRefIds =
+        protocol === 'elevenlabs-tts' ||
+        /fish-audio/i.test(tts.model || '') ||
+        FISH_REF_ID_RE.test(configuredVoice);
+      const isStalePlaceholder =
+        isBotAlias ||
+        (needleLower === 'alloy' && Boolean(configuredVoice) && configuredVoice.toLowerCase() !== 'alloy') ||
+        (modelUsesCustomRefIds &&
+          LEGACY_BUILTIN_VOICES.has(needleLower) &&
+          (Boolean(configuredVoice) || candidates.length > 0));
+      if (!isStalePlaceholder) {
+        return {
+          provider: connProvider,
+          referenceId: configuredRef || needle,
+          voice: needle,
+        };
+      }
     }
   }
 
   const first = candidates[0];
   if (first && !tts.referenceId && !tts.voice) {
+    const firstVal = first.voice?.trim() || first.referenceId?.trim() || first.id;
     return {
-      provider: (first.provider ?? defaultProvider).trim().toLowerCase(),
-      referenceId: first.referenceId?.trim() || '',
-      voice: first.voice?.trim() || first.referenceId?.trim() || first.id,
+      provider: connProvider,
+      referenceId: first.referenceId?.trim() || firstVal,
+      voice: firstVal,
     };
   }
 
   return {
-    provider: defaultProvider,
+    provider: connProvider,
     referenceId: tts.referenceId?.trim() || '',
-    voice: tts.voice?.trim() || tts.referenceId?.trim() || 'alloy',
+    voice: tts.voice?.trim() || tts.referenceId?.trim() || defaultVoice,
   };
 }
 
@@ -514,53 +554,48 @@ async function resolveTtsRequestParams(
   const timeoutSig = AbortSignal.timeout(timeoutMs);
   const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
 
-  const isFish =
-    target.provider === 'fish' ||
-    (/fish\.audio/i.test(endpoint) && !endpoint.includes('/v1/audio/speech')) ||
-    endpoint.endsWith('/v1/tts');
-  const isElevenLabs =
-    target.provider === 'elevenlabs' ||
-    /elevenlabs\.io/i.test(endpoint) ||
-    /\/text-to-speech(\/|$)/i.test(endpoint);
-  const isOpenRouterTts = target.provider === 'openrouter' || /openrouter\.ai/i.test(endpoint);
+  const desc = getMediaProviderDescriptor(target.provider) ?? getMediaProviderDescriptor('openai')!;
+  const protocol = desc.tts?.protocol ?? 'openai-speech';
+  const extraHeaders = desc.tts?.extraHeaders ?? {};
+  const defaultVoice = desc.tts?.defaultVoice ?? 'alloy';
+  const isFish = protocol === 'fish-tts';
+  const isElevenLabs = protocol === 'elevenlabs-tts';
+  const isOpenRouterTts = desc.id === 'openrouter';
 
-  const modelName =
-    cfg.tts?.model ||
-    (isFish
-      ? 's3-pro-free'
-      : isElevenLabs
-        ? 'eleven_multilingual_v2'
-        : isOpenRouterTts
-          ? 'resembleai/chatterbox-multilingual'
-          : 'tts-1');
+  const modelName = cfg.tts?.model || desc.defaultModels?.tts || 'tts-1';
   const fishRefId = target.referenceId || (isFish && target.voice ? target.voice : '');
   const elevenVoiceId =
     (target.voice && target.voice !== 'alloy' ? target.voice : '') ||
     target.referenceId ||
     cfg.tts?.voice?.trim() ||
+    defaultVoice ||
     '21m00Tcm4TlvDq8ikWAM';
   const resolvedVoice = isFish
     ? fishRefId || ''
     : isElevenLabs
       ? elevenVoiceId
-      : target.voice || target.referenceId || (isOpenRouterTts ? 'default' : 'alloy');
+      : target.voice || target.referenceId || defaultVoice || 'alloy';
   const targetEndpoint =
     isElevenLabs && /\/text-to-speech\/?$/i.test(endpoint)
       ? `${endpoint.replace(/\/+$/, '')}/${encodeURIComponent(elevenVoiceId)}`
       : endpoint;
 
-  const headers: Record<string, string> = isElevenLabs
-    ? {
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-        ...(apiKey ? { 'xi-api-key': apiKey } : {}),
-      }
-    : {
-        'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-        ...(isOpenRouterTts ? { 'HTTP-Referer': 'https://rokbot.dev', 'X-Title': 'RokBot' } : {}),
-      };
-  if (isFish && modelName) {
+  const headers: Record<string, string> =
+    protocol === 'elevenlabs-tts'
+      ? {
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+          ...(apiKey ? { 'xi-api-key': apiKey } : {}),
+          ...extraHeaders,
+          ...(cfg.tts?.headers ?? {}),
+        }
+      : {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          ...extraHeaders,
+          ...(cfg.tts?.headers ?? {}),
+        };
+  if (protocol === 'fish-tts' && modelName) {
     headers.model = modelName;
   }
 
@@ -1089,7 +1124,7 @@ export async function* synthesizeSpeechStreamFromConfig(
   throw new Error(lastError);
 }
 
-export async function synthesizeSpeechFromConfig(
+export async function synthesizeSpeechFromConfigWithResult(
   dataDir: string,
   opts: {
     text: string;
@@ -1099,13 +1134,13 @@ export async function synthesizeSpeechFromConfig(
     fetchImpl?: FetchLike;
     onError?: (err: string) => void;
   },
-): Promise<{ buffer: Buffer; contentType: string; isFallback: false } | null> {
+): Promise<
+  | { ok: true; buffer: Buffer; contentType: string; voice: string; model: string; isFallback: false }
+  | { ok: false; configured: boolean; error: string }
+> {
   const cfg = readVoiceConfig(dataDir);
-  if (!cfg) {
-    return null;
-  }
-  if (cfg.tts?.enabled === false) {
-    return null;
+  if (!cfg || cfg.tts?.enabled === false) {
+    return { ok: false, configured: false, error: 'TTS is not configured or disabled' };
   }
   const candidates: Array<NonNullable<VoiceFileConfig['tts']>> = [];
   if (cfg.tts && cfg.tts.endpoint?.trim()) {
@@ -1119,7 +1154,7 @@ export async function synthesizeSpeechFromConfig(
     }
   }
   if (candidates.length === 0) {
-    return null;
+    return { ok: false, configured: false, error: 'TTS endpoint is not configured' };
   }
   let lastError = 'TTS failed';
   for (const ttsEntry of candidates) {
@@ -1131,7 +1166,14 @@ export async function synthesizeSpeechFromConfig(
     };
     const result = await synthesizeSpeechDirect(candidateCfg, { ...opts, dataDir });
     if (result.ok) {
-      return { buffer: result.buffer, contentType: result.contentType, isFallback: false };
+      return {
+        ok: true,
+        buffer: result.buffer,
+        contentType: result.contentType,
+        voice: result.voice,
+        model: result.model,
+        isFallback: false,
+      };
     }
     lastError = result.error;
     if (opts.signal?.aborted) break;
@@ -1141,7 +1183,23 @@ export async function synthesizeSpeechFromConfig(
     // eslint-disable-next-line no-console
     console.error('[rokbot-voice] TTS failed:', lastError);
   }
-  return null;
+  return { ok: false, configured: true, error: lastError };
+}
+
+export async function synthesizeSpeechFromConfig(
+  dataDir: string,
+  opts: {
+    text: string;
+    voice?: string;
+    speed?: number;
+    signal?: AbortSignal;
+    fetchImpl?: FetchLike;
+    onError?: (err: string) => void;
+  },
+): Promise<{ buffer: Buffer; contentType: string; isFallback: false } | null> {
+  const res = await synthesizeSpeechFromConfigWithResult(dataDir, opts);
+  if (!res.ok) return null;
+  return { buffer: res.buffer, contentType: res.contentType, isFallback: false };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1159,6 +1217,7 @@ export interface SpeechFileConfig {
   model?: string;
   language?: string;
   timeoutMs?: number;
+  headers?: Record<string, string>;
   fallbacks?: Array<Omit<SpeechFileConfig, 'fallbacks' | 'version'>>;
 }
 
@@ -1229,12 +1288,12 @@ export async function transcribeAudioDirect(
   const filename = opts.filename?.trim() || `recording.${ext}`;
   const language = (opts.language ?? cfg.language ?? '').trim();
 
-  const isCodexDictation =
-    cfg.provider === 'openai-codex' ||
-    cfg.model === 'codex-transcribe' ||
-    endpoint.toLowerCase().includes('chatgpt.com/backend-api');
-  const isOpenRouterStt =
-    cfg.provider === 'openrouter' || endpoint.toLowerCase().includes('openrouter.ai');
+  const sttProviderId = resolveMediaProviderId(cfg.provider, endpoint, undefined, undefined, cfg.model);
+  const sttDesc = getMediaProviderDescriptor(sttProviderId);
+  const sttProtocol = sttDesc?.stt?.protocol ?? 'openai-multipart';
+  const sttExtraHeaders = sttDesc?.stt?.extraHeaders ?? {};
+  const isCodexDictation = sttProtocol === 'codex-transcribe';
+  const isOpenRouterStt = sttProtocol === 'openrouter-audio-json';
 
   let authToken = cfg.apiKey?.trim() || '';
   let chatgptAccountId: string | null = null;
@@ -1261,13 +1320,9 @@ export async function transcribeAudioDirect(
   const timeoutSig = AbortSignal.timeout(timeoutMs);
   const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
 
-  const isDeepgram =
-    cfg.provider === 'deepgram' ||
-    /api\.deepgram\.com/i.test(endpoint) ||
-    /\/v1\/listen\/?$/i.test(endpoint);
-  const isFishAsr =
-    cfg.provider === 'fish' ||
-    (/fish\.audio/i.test(endpoint) && /\/asr\/?$/i.test(endpoint));
+  const isDeepgram = sttProtocol === 'deepgram-listen';
+  const isFishAsr = sttProtocol === 'fish-asr';
+  const isElevenStt = sttProtocol === 'elevenlabs-stt';
 
   if (isDeepgram) {
     let dgUrl: URL;
@@ -1297,6 +1352,8 @@ export async function transcribeAudioDirect(
             'Content-Type': mimeType,
             Accept: 'application/json',
             ...(authToken ? { Authorization: `Token ${authToken}` } : {}),
+            ...sttExtraHeaders,
+            ...(cfg.headers ?? {}),
           },
           body: new Uint8Array(opts.audio),
           signal,
@@ -1349,6 +1406,8 @@ export async function transcribeAudioDirect(
             headers: {
               Accept: 'application/json',
               ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+              ...sttExtraHeaders,
+              ...(cfg.headers ?? {}),
             },
             body: form as unknown as RequestInit['body'],
             signal,
@@ -1392,9 +1451,9 @@ export async function transcribeAudioDirect(
     const orHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
-      'HTTP-Referer': 'https://rokbot.dev',
-      'X-Title': 'RokBot',
+      ...sttExtraHeaders,
       ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      ...(cfg.headers ?? {}),
     };
     const orBody: Record<string, unknown> = {
       model: cfg.model?.trim() || 'openai/whisper-large-v3',
@@ -1438,7 +1497,55 @@ export async function transcribeAudioDirect(
         ok: true,
         text: cleanSttTranscript(parsedText),
         ...(detectedLang ? { language: detectedLang } : {}),
-        provider: 'openrouter',
+        provider: sttProviderId || 'openrouter',
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  if (isElevenStt) {
+    try {
+      const resp = await retryTransientAsync(
+        async () => {
+          const form = new FormData();
+          form.append('file', new Blob([new Uint8Array(opts.audio)], { type: mimeType }), filename);
+          form.append('model_id', cfg.model?.trim() || 'scribe_v1');
+          if (language && language.toLowerCase() !== 'auto') {
+            form.append('language_code', language);
+          }
+          return await fetchFn(endpoint, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              ...(authToken ? { 'xi-api-key': authToken } : {}),
+              ...sttExtraHeaders,
+              ...(cfg.headers ?? {}),
+            },
+            body: form as unknown as RequestInit['body'],
+            signal,
+          });
+        },
+        { delaysMs: [350, 1000], signal },
+      );
+      if (!resp.ok) {
+        const detail = await readErrorSnippet(resp);
+        return {
+          ok: false,
+          status: resp.status,
+          error: detail ? `STT HTTP ${resp.status}: ${detail}` : `STT HTTP ${resp.status}`,
+        };
+      }
+      const json = (await resp.json()) as { text?: unknown; language_code?: unknown };
+      return {
+        ok: true,
+        text: cleanSttTranscript(typeof json.text === 'string' ? json.text : ''),
+        ...(typeof json.language_code === 'string' && json.language_code.trim()
+          ? { language: json.language_code.trim() }
+          : language && language.toLowerCase() !== 'auto'
+            ? { language }
+            : {}),
+        provider: 'elevenlabs',
       };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1456,6 +1563,8 @@ export async function transcribeAudioDirect(
     : {
         Accept: 'application/json',
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...sttExtraHeaders,
+        ...(cfg.headers ?? {}),
       };
 
   try {
@@ -1579,6 +1688,7 @@ export interface MediaProviderConfig {
   enabled?: boolean;
   apiKey?: string;
   oauthAccountId?: string;
+  headers?: Record<string, string>;
 }
 
 export interface MediaModelConfig {
@@ -1659,8 +1769,16 @@ export async function generateMediaImageDirect(opts: {
     }
   }
 
-  if (provider.adapter === 'openrouter-images' || /openrouter\.ai/i.test(base)) {
+  const effectiveImageAdapter =
+    provider.adapter ||
+    getMediaProviderDescriptor(detectMediaProviderKind(base, undefined, provider.id))?.imageGen?.adapter ||
+    'openai-images';
+  if (effectiveImageAdapter === 'openrouter-images') {
     const cleanOrBase = base.replace(/\/chat\/completions\/?$/i, '').replace(/\/images\/generations\/?$/i, '');
+    const orHeaders = getMediaProviderDescriptor('openrouter')?.imageGen?.extraHeaders ?? {
+      'HTTP-Referer': 'https://rokbot.dev',
+      'X-Title': 'RokBot',
+    };
     const aspectRatio =
       opts.size === '1024x1792' || opts.size === '9:16'
         ? '9:16'
@@ -1677,9 +1795,9 @@ export async function generateMediaImageDirect(opts: {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://rokbot.dev',
-            'X-Title': 'RokBot',
+            ...orHeaders,
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            ...(provider.headers ?? {}),
           },
           body: JSON.stringify({
             ...(opts.parameters ?? {}),
@@ -1761,7 +1879,7 @@ export async function generateMediaImageDirect(opts: {
     }
   }
 
-  if (provider.adapter === 'chatgpt-codex-images') {
+  if (effectiveImageAdapter === 'chatgpt-codex-images') {
     if (!authToken) {
       return { ok: false, error: 'OAuth token missing for chatgpt-codex-images' };
     }
@@ -1774,6 +1892,7 @@ export async function generateMediaImageDirect(opts: {
           headers: {
             'Content-Type': 'application/json',
             ...buildCodexOAuthHeaders(authToken, chatgptAccountId, { stream: true }),
+            ...(provider.headers ?? {}),
           },
           body: JSON.stringify({
             model: 'gpt-5.4',
@@ -1848,6 +1967,7 @@ export async function generateMediaImageDirect(opts: {
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...(provider.headers ?? {}),
         },
         body: JSON.stringify(bodyObj),
         signal,
@@ -1912,15 +2032,12 @@ export async function generateMediaImageWithResult(
   if (!cfg || !Array.isArray(cfg.providers) || !Array.isArray(cfg.models)) {
     return { ok: false, configured: false, error: 'No image generation model is configured in Voice & Media (/admin/#/media).' };
   }
+  const supportedImageAdapters = getSupportedImageAdapters();
   const providersById = new Map<string, MediaProviderConfig>();
   for (const p of cfg.providers) {
     if (!p || typeof p.id !== 'string') continue;
     if (p.enabled === false) continue;
-    if (
-      p.adapter !== 'openai-images' &&
-      p.adapter !== 'chatgpt-codex-images' &&
-      p.adapter !== 'openrouter-images'
-    ) continue;
+    if (!supportedImageAdapters.has(p.adapter)) continue;
     if (!p.baseUrl || isUnreachableLocalSidecarUrl(p.baseUrl)) continue;
     providersById.set(p.id, p);
   }
@@ -2048,13 +2165,24 @@ export async function generateMediaVideoDirect(opts: {
     }
   }
 
-  const isOpenRouter = provider.adapter === 'openrouter-videos' || /openrouter\.ai/i.test(base);
+  const effectiveVideoAdapter =
+    provider.adapter ||
+    getMediaProviderDescriptor(detectMediaProviderKind(base, undefined, provider.id))?.videoGen?.adapter ||
+    'openai-videos';
+  const isOpenRouter = effectiveVideoAdapter === 'openrouter-videos';
+  const extraVidHeaders = isOpenRouter
+    ? (getMediaProviderDescriptor('openrouter')?.videoGen?.extraHeaders ?? {
+        'HTTP-Referer': 'https://rokbot.dev',
+        'X-Title': 'RokBot',
+      })
+    : {};
   const endpoint = /\/videos$/i.test(base) ? base : `${base}/videos`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-    ...(isOpenRouter ? { 'HTTP-Referer': 'https://rokbot.dev', 'X-Title': 'RokBot' } : {}),
+    ...extraVidHeaders,
+    ...(provider.headers ?? {}),
   };
 
   const payload: Record<string, unknown> = {
@@ -2151,7 +2279,8 @@ export async function generateMediaVideoDirect(opts: {
           headers: {
             Accept: 'application/json',
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-            ...(isOpenRouter ? { 'HTTP-Referer': 'https://rokbot.dev', 'X-Title': 'RokBot' } : {}),
+            ...extraVidHeaders,
+            ...(provider.headers ?? {}),
           },
           signal,
         },
@@ -2307,6 +2436,7 @@ export interface WebProviderConfig {
   apiKey?: string;
   enabled?: boolean;
   model?: string;
+  headers?: Record<string, string>;
 }
 
 export interface WebServicesFileConfig {
@@ -2371,7 +2501,7 @@ export async function runWebSearchDirect(
         targetUrl,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...(provider.headers ?? {}) },
           body: JSON.stringify({
             api_key: provider.apiKey?.trim() || '',
             query: cleanQuery,
@@ -2413,6 +2543,7 @@ export async function runWebSearchDirect(
           headers: {
             Accept: 'application/json',
             ...(provider.apiKey?.trim() ? { 'X-Subscription-Token': provider.apiKey.trim() } : {}),
+            ...(provider.headers ?? {}),
           },
           signal,
         },
@@ -2445,6 +2576,7 @@ export async function runWebSearchDirect(
           headers: {
             'Content-Type': 'application/json',
             ...(provider.apiKey?.trim() ? { 'X-API-KEY': provider.apiKey.trim() } : {}),
+            ...(provider.headers ?? {}),
           },
           body: JSON.stringify({ q: cleanQuery, num: maxResults }),
           signal,
@@ -2525,6 +2657,7 @@ export async function runWebSearchDirect(
           headers: {
             'Content-Type': 'application/json',
             ...(provider.apiKey?.trim() ? { 'x-api-key': provider.apiKey.trim() } : {}),
+            ...(provider.headers ?? {}),
           },
           body: JSON.stringify({
             query: cleanQuery,
@@ -2565,6 +2698,7 @@ export async function runWebSearchDirect(
           headers: {
             'Content-Type': 'application/json',
             ...(provider.apiKey?.trim() ? { Authorization: `Bearer ${provider.apiKey.trim()}` } : {}),
+            ...(provider.headers ?? {}),
           },
           body: JSON.stringify({
             model: provider.model || 'gpt-4o-mini',
@@ -2619,6 +2753,7 @@ export async function runWebSearchDirect(
             'Content-Type': 'application/json',
             'anthropic-version': '2023-06-01',
             ...(provider.apiKey?.trim() ? { 'x-api-key': provider.apiKey.trim() } : {}),
+            ...(provider.headers ?? {}),
           },
           body: JSON.stringify({
             model: provider.model || 'claude-sonnet-4-20250514',
@@ -2663,6 +2798,7 @@ export async function runWebSearchDirect(
         headers: {
           'Content-Type': 'application/json',
           ...(provider.apiKey?.trim() ? { Authorization: `Bearer ${provider.apiKey.trim()}` } : {}),
+          ...(provider.headers ?? {}),
         },
         body: JSON.stringify({ query: cleanQuery, count: maxResults, need_content: true }),
         signal,
