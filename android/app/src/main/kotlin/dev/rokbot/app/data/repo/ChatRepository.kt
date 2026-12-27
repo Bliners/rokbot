@@ -1729,6 +1729,31 @@ class ChatRepository(
         res
     }
 
+    suspend fun switchBotVoiceModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = null
+    ): Result<SetBotVoiceModelRouteResponse> = runCatching {
+        val res = api.switchBotVoiceModelRoute(agentId, profileId, effort)
+        _homeState.update { st ->
+            val current = st.modelSummary ?: return@update st
+            val nextBotVoiceRoutes = current.botVoiceRoutes.toMutableMap()
+            val updatedRoute = res.route
+            if (updatedRoute == null || profileId.isNullOrBlank()) {
+                nextBotVoiceRoutes.remove(agentId)
+            } else {
+                nextBotVoiceRoutes[agentId] = updatedRoute
+            }
+            st.copy(
+                modelSummary = current.copy(
+                    revision = res.revision.ifBlank { current.revision },
+                    botVoiceRoutes = nextBotVoiceRoutes
+                )
+            )
+        }
+        res
+    }
+
     suspend fun switchDefaultModelRoute(
         profileId: String?,
         effort: String? = null

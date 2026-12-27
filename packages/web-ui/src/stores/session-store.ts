@@ -5,8 +5,12 @@ import type {
   NotificationItem,
   SetBotModelRoute,
   SetBotModelRouteResponse,
+  SetBotVoiceModelRoute,
+  SetBotVoiceModelRouteResponse,
   SetDefaultModelRoute,
   SetDefaultModelRouteResponse,
+  SetVoiceCallModelRoute,
+  SetVoiceCallModelRouteResponse,
 } from '@rokbot/protocol';
 import {
   applyAppearance,
@@ -365,6 +369,8 @@ interface SessionState {
   loadModelSummary: () => Promise<ModelSummaryResponse | null>;
   setModelSummaryLocal: (summary: ModelSummaryResponse | null) => void;
   switchBotModelRoute: (agentId: string, body: SetBotModelRoute) => Promise<SetBotModelRouteResponse>;
+  switchBotVoiceModelRoute: (agentId: string, body: SetBotVoiceModelRoute) => Promise<SetBotVoiceModelRouteResponse>;
+  switchVoiceCallModelRoute: (body: SetVoiceCallModelRoute) => Promise<SetVoiceCallModelRouteResponse>;
   switchDefaultModelRoute: (body: SetDefaultModelRoute) => Promise<SetDefaultModelRouteResponse>;
   updateHostSettings: (patch: Partial<HostSettings>) => Promise<void>;
   setAppearance: (mode: AppearanceMode) => void;
@@ -926,6 +932,49 @@ export const useSessionStore = create<SessionState>((set, get) => {
             ...s.modelSummary,
             revision: res.revision ?? s.modelSummary.revision,
             botRoutes: nextBotRoutes,
+          },
+          modelSummaryRevision: s.modelSummaryRevision + 1,
+        };
+      });
+      return res;
+    },
+
+    switchBotVoiceModelRoute: async (agentId, body) => {
+      const res = await api.setBotVoiceModelRoute(agentId, body);
+      set((s) => {
+        if (!s.modelSummary) return {};
+        const nextBotVoiceRoutes = { ...(s.modelSummary.botVoiceRoutes ?? {}) };
+        if (res.route) {
+          nextBotVoiceRoutes[agentId] = res.route;
+        } else if (body.profileId === null) {
+          delete nextBotVoiceRoutes[agentId];
+        } else if (body.profileId) {
+          nextBotVoiceRoutes[agentId] = {
+            profileId: body.profileId,
+            effort: body.effort ?? 'default',
+          };
+        }
+        return {
+          modelSummary: {
+            ...s.modelSummary,
+            revision: res.revision ?? s.modelSummary.revision,
+            botVoiceRoutes: nextBotVoiceRoutes,
+          },
+          modelSummaryRevision: s.modelSummaryRevision + 1,
+        };
+      });
+      return res;
+    },
+
+    switchVoiceCallModelRoute: async (body) => {
+      const res = await api.setVoiceCallModelRoute(body);
+      set((s) => {
+        if (!s.modelSummary) return {};
+        return {
+          modelSummary: {
+            ...s.modelSummary,
+            revision: res.revision ?? s.modelSummary.revision,
+            voiceCallRoute: res.voiceCallRoute ?? null,
           },
           modelSummaryRevision: s.modelSummaryRevision + 1,
         };

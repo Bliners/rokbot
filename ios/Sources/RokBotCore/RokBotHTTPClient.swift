@@ -1596,6 +1596,15 @@ public actor RokBotHTTPClient {
                 }
             }
         }
+        let voiceCallRoute = cfg["scenarioRoutes"]?["voiceCall"].flatMap { $0 == .null ? nil : ModelRoute(json: $0) }
+        var botVoiceRoutes: [String: ModelRoute] = [:]
+        if let bvr = cfg["botVoiceRoutes"]?.object {
+            for (aid, rv) in bvr {
+                if rv != .null {
+                    botVoiceRoutes[aid] = ModelRoute(json: rv)
+                }
+            }
+        }
         let rev = raw["reload"]?["revision"]?.string ?? "0"
         let canEdit = raw["canConfigureModel"]?.bool ?? false
         return ModelSummaryResponse(
@@ -1603,6 +1612,8 @@ public actor RokBotHTTPClient {
             revision: rev,
             defaultRoute: defaultRoute,
             botRoutes: botRoutes,
+            voiceCallRoute: voiceCallRoute,
+            botVoiceRoutes: botVoiceRoutes,
             profiles: summaryProfiles,
             canEditDefaultRoute: canEdit
         )
@@ -1676,6 +1687,57 @@ public actor RokBotHTTPClient {
                 agentId: agentId,
                 applied: "next_turn",
                 wasBusy: false,
+                route: nextRoute,
+                revision: rev
+            )
+        }
+    }
+
+    public func setBotVoiceModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = nil
+    ) async throws -> SetBotVoiceModelRouteResult {
+        var body: [String: JSONValue] = [:]
+        if let profileId, !profileId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["profileId"] = .string(profileId)
+        } else {
+            body["profileId"] = .null
+        }
+        if let effort, !effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["effort"] = .string(effort)
+        }
+        do {
+            let json = try await sendJSON(
+                "POST",
+                path: "/local/agents/\(urlEscaped(agentId))/voice-model",
+                body: .object(body)
+            )
+            return SetBotVoiceModelRouteResult(json: json, fallbackAgentId: agentId)
+        } catch let err as RokBotError where err.statusCode == 404 || err.statusCode == 405 || err.statusCode == 501 {
+            let raw = try await getJSON("/local/model")
+            var cfg = raw["config"]?.object ?? raw.object ?? [:]
+            let profiles = cfg["profiles"]?.array ?? []
+            var botVoiceRoutes = cfg["botVoiceRoutes"]?.object ?? [:]
+            var nextRoute: ModelRoute? = nil
+            if let pid = profileId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty {
+                let existing = botVoiceRoutes[agentId]?.object
+                let eff = Self.coerceLegacyEffort(profileId: pid, requested: effort ?? existing?["effort"]?.string, profiles: profiles)
+                let routeVal: JSONValue = .object(["profileId": .string(pid), "effort": .string(eff)])
+                botVoiceRoutes[agentId] = routeVal
+                nextRoute = ModelRoute(json: routeVal)
+            } else {
+                botVoiceRoutes.removeValue(forKey: agentId)
+            }
+            cfg["botVoiceRoutes"] = .object(botVoiceRoutes)
+            if raw["routingMigrated"]?.bool == true {
+                cfg["migrateLegacyRouting"] = .bool(true)
+            }
+            let saved = try await sendJSON("PUT", path: "/local/model", body: .object(cfg), includeAdmin: true)
+            let rev = saved["reload"]?["revision"]?.string ?? raw["reload"]?["revision"]?.string ?? "0"
+            return SetBotVoiceModelRouteResult(
+                ok: true,
+                agentId: agentId,
                 route: nextRoute,
                 revision: rev
             )

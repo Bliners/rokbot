@@ -2502,6 +2502,29 @@ public final class AppSessionViewModel {
     }
 
     @discardableResult
+    public func switchBotVoiceModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = nil
+    ) async throws -> SetBotVoiceModelRouteResult {
+        let result = try await http.setBotVoiceModelRoute(agentId: agentId, profileId: profileId, effort: effort)
+        if var summary = modelSummary {
+            if let route = result.route {
+                summary.botVoiceRoutes[agentId] = route
+            } else {
+                summary.botVoiceRoutes.removeValue(forKey: agentId)
+            }
+            if !result.revision.isEmpty {
+                summary.revision = result.revision
+            }
+            applyModelSummary(summary)
+        } else {
+            await loadModelSummary()
+        }
+        return result
+    }
+
+    @discardableResult
     public func switchDefaultModelRoute(
         profileId: String?,
         effort: String? = nil

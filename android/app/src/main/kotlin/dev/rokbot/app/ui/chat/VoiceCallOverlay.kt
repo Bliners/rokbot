@@ -2082,11 +2082,41 @@ private fun VoiceCallSessionContent(
                                             activity = VoiceCallActivity.QUIET
                                         }
                                     }
+                                    "voice.main_thread_update" -> {
+                                        val kind = obj["kind"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                        val sum = obj["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                                        val msgText = if (kind == "approval-needed") {
+                                            if (isZh) "后台任务需要审批：${sum.ifBlank { "请查看聊天窗口" }}"
+                                            else "Background task needs approval: ${sum.ifBlank { "check chat" }}"
+                                        } else {
+                                            if (isZh) "后台任务已完成${if (sum.isNotBlank()) "：$sum" else ""}"
+                                            else "Background task completed${if (sum.isNotBlank()) ": $sum" else ""}"
+                                        }
+                                        android.widget.Toast.makeText(context, msgText, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                     "error" -> {
                                         activity = VoiceCallActivity.QUIET
-                                        errorLine = obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                                        val errCode = obj["error"]?.jsonObject?.get("code")?.jsonPrimitive?.contentOrNull
+                                            ?: obj["code"]?.jsonPrimitive?.contentOrNull
+                                            ?: ""
+                                        val rawMsg = obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
                                             ?: obj["message"]?.jsonPrimitive?.contentOrNull
-                                            ?: if (isZh) "语音服务异常，请重试" else "Voice service error"
+                                            ?: ""
+                                        errorLine = when (errCode) {
+                                            "voice_llm_failed" -> if (isZh) {
+                                                "语音模型调用失败：${rawMsg.ifBlank { "请检查模型配置" }}"
+                                            } else {
+                                                "Voice model failed: ${rawMsg.ifBlank { "check model config" }}"
+                                            }
+                                            "voice_empty_reply" -> if (isZh) {
+                                                "语音模型返回空内容：${rawMsg.ifBlank { "可降低推理强度或切换更快的通话模型" }}"
+                                            } else {
+                                                "Voice model returned an empty reply: ${rawMsg.ifBlank { "try lowering effort or selecting a faster model" }}"
+                                            }
+                                            else -> rawMsg.ifBlank {
+                                                if (isZh) "语音服务异常，请重试" else "Voice service error"
+                                            }
+                                        }
                                     }
                                     "voice.transferred" -> {
                                         val toId = obj["toAgentId"]?.jsonPrimitive?.contentOrNull.orEmpty()

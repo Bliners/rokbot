@@ -13,6 +13,7 @@ import {
   type ModelRoute,
   type NotificationSound,
   type RouteFallback,
+  type ScenarioRoute,
   type TolerantTranscriptEntry,
 } from '@rokbot/protocol';
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
@@ -806,11 +807,19 @@ export async function handleLocalRoute(
         scopedBotRoutes[aid] = route;
       }
     }
+    const scopedBotVoiceRoutes: Record<string, ScenarioRoute> = {};
+    for (const [aid, route] of Object.entries(cfg.botVoiceRoutes ?? {})) {
+      if (ownedAgentIds.has(aid) && route) {
+        scopedBotVoiceRoutes[aid] = route;
+      }
+    }
     sendJson(res, 200, {
       ok: true,
       revision: pub.reload.revision,
       defaultRoute: cfg.defaultRoute,
       botRoutes: scopedBotRoutes,
+      voiceCallRoute: cfg.scenarioRoutes?.voiceCall ?? null,
+      botVoiceRoutes: scopedBotVoiceRoutes,
       profiles,
       canEditDefaultRoute,
     });
@@ -858,6 +867,63 @@ export async function handleLocalRoute(
     sendJson(res, 200, {
       ok: true,
       defaultRoute: mutated.result,
+      revision: String(mutated.revision),
+    });
+    return true;
+  }
+
+  if (pathname === '/local/model/voice-call-route' && method === 'POST') {
+    if (auth.user.role !== 'admin' && !auth.hasAdminStepUp) {
+      throw forbidden('admin authorization required');
+    }
+    const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    if (!('profileId' in body)) {
+      throw badRequest('profileId is required (string or null)');
+    }
+    const profileId =
+      body.profileId === null
+        ? null
+        : typeof body.profileId === 'string'
+          ? body.profileId.trim()
+          : undefined;
+    if (profileId === undefined || profileId === '') {
+      throw badRequest('profileId must be a non-empty string or null');
+    }
+    let effort: EffortLevel = 'default';
+    if (body.effort !== undefined) {
+      const parsedEffort = EffortLevelSchema.safeParse(body.effort);
+      if (!parsedEffort.success) {
+        throw badRequest(`invalid effort level: ${String(body.effort)}`);
+      }
+      effort = parsedEffort.data;
+    }
+
+    const mutated = deps.db.mutateModelConfig<ScenarioRoute | null>((cfg) => {
+      if (profileId !== null && !cfg.profiles.some((p) => p.id === profileId)) {
+        throw badRequest(`unknown profileId: ${profileId}`);
+      }
+      cfg.scenarioRoutes = cfg.scenarioRoutes ?? {};
+      if (profileId === null) {
+        delete cfg.scenarioRoutes.voiceCall;
+        return { config: cfg, result: null };
+      }
+      const nextRoute: ScenarioRoute = {
+        profileId,
+        effort: body.effort !== undefined ? effort : cfg.scenarioRoutes.voiceCall?.effort ?? 'default',
+      };
+      cfg.scenarioRoutes.voiceCall = nextRoute;
+      return { config: cfg, result: nextRoute };
+    });
+
+    deps.hotReloadConfig?.('models');
+    deps.bus.publish('model-config', {
+      revision: String(mutated.revision),
+      updatedAt: mutated.updatedAt,
+      scope: 'models',
+    });
+    sendJson(res, 200, {
+      ok: true,
+      voiceCallRoute: mutated.result,
       revision: String(mutated.revision),
     });
     return true;
@@ -3756,7 +3822,7 @@ export async function handleLocalRoute(
     }
   }
 
-  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/voice-nudge|\/draft|\/proactive(?:\/test)?)?$/.exec(pathname);
+  const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/voice-model|\/memory|\/tool-permissions|\/voice-nudge|\/draft|\/proactive(?:\/test)?)?$/.exec(pathname);
   if (agentSubMatch) {
     const agentId = decodeURIComponent(agentSubMatch[1]!);
     const sub = agentSubMatch[2] ?? '';
@@ -3861,6 +3927,69 @@ export async function handleLocalRoute(
           revision,
         });
       }
+      return true;
+    }
+
+    if (sub === '/voice-model' && method === 'POST') {
+      const rec = deps.db.getAgentRecord(agentId);
+      if (!rec) throw notFound(`agent not found: ${agentId}`);
+      if (rec.ownerUserId !== auth.user.id && auth.user.role !== 'admin') {
+        throw forbidden('cannot configure voice model for another user bot');
+      }
+      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      if (!('profileId' in body)) {
+        throw badRequest('profileId is required (string or null)');
+      }
+      const profileId =
+        body.profileId === null
+          ? null
+          : typeof body.profileId === 'string'
+            ? body.profileId.trim()
+            : undefined;
+      if (profileId === undefined || profileId === '') {
+        throw badRequest('profileId must be a non-empty string or null');
+      }
+      let effort: EffortLevel = 'default';
+      if (body.effort !== undefined) {
+        const parsedEffort = EffortLevelSchema.safeParse(body.effort);
+        if (!parsedEffort.success) {
+          throw badRequest(`invalid effort level: ${String(body.effort)}`);
+        }
+        effort = parsedEffort.data;
+      }
+
+      const mutated = deps.db.mutateModelConfig<ScenarioRoute | null>((cfg) => {
+        if (profileId !== null && !cfg.profiles.some((p) => p.id === profileId)) {
+          throw badRequest(`unknown profileId: ${profileId}`);
+        }
+        cfg.botVoiceRoutes = cfg.botVoiceRoutes ?? {};
+        if (profileId === null) {
+          delete cfg.botVoiceRoutes[agentId];
+          return { config: cfg, result: null };
+        }
+        const prevRoute = cfg.botVoiceRoutes[agentId];
+        const nextRoute: ScenarioRoute = {
+          profileId,
+          effort: body.effort !== undefined ? effort : prevRoute?.effort ?? 'default',
+        };
+        cfg.botVoiceRoutes[agentId] = nextRoute;
+        return { config: cfg, result: nextRoute };
+      });
+
+      const revision = String(mutated.revision);
+      deps.hotReloadConfig?.('models', agentId);
+      deps.bus.publish('model-config', {
+        revision,
+        updatedAt: mutated.updatedAt,
+        changedAgentId: agentId,
+        scope: 'models',
+      });
+      sendJson(res, 200, {
+        ok: true,
+        agentId,
+        route: mutated.result,
+        revision,
+      });
       return true;
     }
 

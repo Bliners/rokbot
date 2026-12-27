@@ -44,8 +44,8 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       svg: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
     },
     voiceCall: {
-      descZh: '语音通话独立轻量支线模型（不卡主线程、低延迟口语回复）',
-      descEn: 'Dedicated low-latency voice sidecar (non-blocking spoken chat)',
+      descZh: '语音通话独立模型（未设时默认跟随各 Bot 自身模型；低延迟口语对话，复杂操作异步派单主线程）',
+      descEn: 'Dedicated voice call model (defaults to each Bot’s model; low-latency spoken frontdesk that dispatches tasks to main thread)',
       svg: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>'
     }
   };
@@ -87,6 +87,12 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       Object.keys(cfg.scenarioRoutes).forEach(function (sk) {
         var sr = cfg.scenarioRoutes[sk];
         if (!sr || !valid[sr.profileId]) delete cfg.scenarioRoutes[sk];
+      });
+    }
+    if (cfg.botVoiceRoutes) {
+      Object.keys(cfg.botVoiceRoutes).forEach(function (bid) {
+        var vr = cfg.botVoiceRoutes[bid];
+        if (!vr || !valid[vr.profileId]) delete cfg.botVoiceRoutes[bid];
       });
     }
     if (cfg.adaptiveRouting && cfg.adaptiveRouting.tiers) {
@@ -192,6 +198,23 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           };
         } else {
           delete cfg.botRoutes[bid];
+        }
+      }
+    }
+    var botVoiceEls = document.querySelectorAll('[data-bot-voice-profile]');
+    if (botVoiceEls && botVoiceEls.length > 0) {
+      cfg.botVoiceRoutes = cfg.botVoiceRoutes || {};
+      for (var bvi = 0; bvi < botVoiceEls.length; bvi++) {
+        var bvid = botVoiceEls[bvi].getAttribute('data-bot-voice-profile');
+        var bvVal = botVoiceEls[bvi].value;
+        if (bvVal) {
+          var prevBvr = cfg.botVoiceRoutes[bvid] || {};
+          cfg.botVoiceRoutes[bvid] = {
+            profileId: bvVal,
+            effort: prevBvr.effort || 'default'
+          };
+        } else {
+          delete cfg.botVoiceRoutes[bvid];
         }
       }
     }
@@ -2452,6 +2475,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       var scenariosHtml = SCENARIOS.map(function (sc) {
         var cur = scRoutes[sc.key] || { profileId: '', effort: 'default' };
         var isCustomSc = Boolean(cur.profileId);
+        var isVoiceSc = sc.key === 'voiceCall';
         var meta = SCENARIO_META[sc.key] || { descZh: '', descEn: '', svg: '' };
         return (
           '<div class="scenario-card' + (isCustomSc ? ' is-custom' : '') + '" data-sc-card="' + esc(sc.key) + '">' +
@@ -2465,12 +2489,13 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           '</div>' +
           (isCustomSc
             ? '<span class="badge badge-info" data-sc-badge="' + esc(sc.key) + '">' + esc(t('已自定义', 'Custom')) + '</span>'
-            : '<span class="scenario-pill-inherit" data-sc-badge="' + esc(sc.key) + '">' + esc(t('沿用默认', 'Default')) + '</span>') +
+            : '<span class="scenario-pill-inherit" data-sc-badge="' + esc(sc.key) + '">' + esc(isVoiceSc ? t('跟随 Bot', 'Follow Bot') : t('沿用默认', 'Default')) + '</span>') +
           '</div>' +
           '<div class="row" style="gap:8px;flex-wrap:nowrap">' +
           renderModelPickerTriggerHtml({
             selectedProfileId: cur.profileId,
             allowInherit: true,
+            emptyLabel: isVoiceSc ? t('跟随 Bot 模型', 'Follow Bot Model') : undefined,
             dataAttr: 'data-sc-profile',
             dataVal: sc.key,
             triggerDataAttr: 'data-sc-picker',
@@ -2484,8 +2509,10 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       }).join('');
 
       var bots = state.bots || [];
+      var botVoiceRoutes = cfg.botVoiceRoutes || {};
       var botRoutesRowsHtml = bots.map(function (b) {
         var curBr = botRoutes[b.id] || { profileId: '', effort: 'default', fallbacks: [] };
+        var curBvr = botVoiceRoutes[b.id] || { profileId: '', effort: 'default' };
         var isCustomBot = Boolean(curBr.profileId);
         var botFbs = Array.isArray(curBr.fallbacks) ? curBr.fallbacks : [];
         var botFbRowsHtml = isCustomBot && botFbs.length > 0
@@ -2541,6 +2568,19 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           '<select class="select" data-select-compact="1"' + (!isCustomBot ? ' data-select-muted="1"' : '') + ' style="width:92px;flex-shrink:0" data-bot-override-effort="' + esc(b.id) + '">' + effortOpts(curBr.effort) + '</select>' +
           (botFbs.length < 12 ? '<button type="button" class="btn btn-secondary btn-xs" style="white-space:nowrap;flex-shrink:0" data-add-bot-fb="' + esc(b.id) + '" title="' + esc(t('为该 Bot 添加次选回退模型', 'Add fallback model for this Bot')) + '">+ ' + esc(t('次选', 'FB')) + '</button>' : '') +
           '</div>' +
+          '</div>' +
+          '<div class="row" style="gap:8px;justify-content:flex-end;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border-subtle)">' +
+          '<span style="font-size:11.5px;color:var(--text-muted)">' + esc(t('语音通话模型', 'Voice call model')) + '</span>' +
+          renderModelPickerTriggerHtml({
+            selectedProfileId: curBvr.profileId,
+            allowInherit: true,
+            emptyLabel: t('跟随 Bot / 全局通话模型', 'Follow Bot / Global Voice'),
+            dataAttr: 'data-bot-voice-profile',
+            dataVal: b.id,
+            triggerDataAttr: 'data-bot-voice-picker',
+            triggerDataVal: b.id,
+            wrapStyle: 'width:240px;max-width:46vw'
+          }) +
           '</div>' +
           botFbRowsHtml +
           '</div>'
@@ -4120,7 +4160,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             var scBadge = document.querySelector('[data-sc-badge="' + scKey + '"]');
             if (scBadge) {
               scBadge.className = nextProfileId ? 'badge badge-info' : 'scenario-pill-inherit';
-              scBadge.textContent = nextProfileId ? t('已自定义', 'Custom') : t('沿用默认', 'Default');
+              scBadge.textContent = nextProfileId ? t('已自定义', 'Custom') : (scKey === 'voiceCall' ? t('跟随 Bot', 'Follow Bot') : t('沿用默认', 'Default'));
             }
             var scEfEl = document.querySelector('[data-sc-effort="' + scKey + '"]');
             if (scEfEl && scEfEl.parentNode && scEfEl.parentNode.classList && scEfEl.parentNode.classList.contains('rok-select')) {
@@ -4151,6 +4191,32 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
               };
             } else {
               delete cfg.botRoutes[botId];
+            }
+            render();
+          }
+        });
+      };
+    }
+
+    var botVoicePickers = document.querySelectorAll('[data-bot-voice-picker]');
+    for (var bvp = 0; bvp < botVoicePickers.length; bvp++) {
+      botVoicePickers[bvp].onclick = function () {
+        var btnEl = this;
+        var botId = btnEl.getAttribute('data-bot-voice-picker');
+        openModelPickerPopover(btnEl, {
+          allowInherit: true,
+          onSelect: function (nextProfileId) {
+            var cfg = state.modelResp.config;
+            captureRoutingFormDraft(cfg);
+            cfg.botVoiceRoutes = cfg.botVoiceRoutes || {};
+            if (nextProfileId) {
+              var prevBvr = cfg.botVoiceRoutes[botId] || {};
+              cfg.botVoiceRoutes[botId] = {
+                profileId: nextProfileId,
+                effort: prevBvr.effort || 'default'
+              };
+            } else {
+              delete cfg.botVoiceRoutes[botId];
             }
             render();
           }

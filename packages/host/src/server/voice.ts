@@ -567,6 +567,7 @@ interface ActiveAgentCall {
   ws: WebSocket;
   voice: NormalizedVoicePreference;
   onTransferred?: (toAgentId: string) => void;
+  onMainThreadNotice?: (notice: { kind: 'approval-needed' | 'task-completed'; summary: string }) => void;
 }
 
 export function normalizeVoicePreference(
@@ -1531,6 +1532,115 @@ export class VoiceGateway {
     });
   }
 
+  notifyMainThreadEvent(notice: {
+    agentId: string;
+    userId: string;
+    kind: 'approval-needed' | 'task-completed';
+    summary: string;
+  }): void {
+    const active = this.activeCallsByAgent.get(notice.agentId);
+    if (!active || active.userId !== notice.userId || active.ws.readyState !== active.ws.OPEN) {
+      return;
+    }
+    active.onMainThreadNotice?.({ kind: notice.kind, summary: notice.summary });
+  }
+
+  private isDemoVoiceMode(agentId: string): boolean {
+    if (!this.kernel) return true;
+    const maybe = this.kernel as { isDemoVoiceRoute?: (id: string) => boolean };
+    if (typeof maybe.isDemoVoiceRoute === 'function') {
+      return maybe.isDemoVoiceRoute(agentId);
+    }
+    return this.kernel.isDemoLlmMode();
+  }
+
+  private async speakSystemNotice(
+    session: PendingVoiceSession,
+    activeCall: ActiveAgentCall,
+    sendEvent: (type: string, payload?: Record<string, unknown>) => void,
+    spokenText: string,
+    callTurns: VoiceCallTurnRecord[],
+    setActiveResponse?: (
+      resp: {
+        respId: string;
+        outItemId: string;
+        cancelled: boolean;
+        completed: boolean;
+        abortController: AbortController;
+      } | null,
+    ) => void,
+    onAssistantSpoken?: (text: string) => void,
+  ): Promise<void> {
+    const text = spokenText.trim();
+    if (!text) return;
+    const respId = `resp-notice-${uuid().slice(0, 8)}`;
+    const outItemId = `out-${respId}`;
+    const respState = {
+      respId,
+      outItemId,
+      cancelled: false,
+      completed: false,
+      abortController: new AbortController(),
+    };
+    setActiveResponse?.(respState);
+    if (respState.cancelled || respState.abortController.signal.aborted) return;
+
+    sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
+    sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
+    sendEvent('response.audio_transcript.delta', { response_id: respId, item_id: outItemId, delta: text });
+
+    const speakable = stripMarkdownForSpeech(text);
+    if (speakable && !respState.cancelled && !respState.abortController.signal.aborted) {
+      const synth = await synthesizeSpeechAudio({
+        text: speakable,
+        voice: activeCall.voice.voiceId,
+        speed: activeCall.voice.speed,
+        signal: respState.abortController.signal,
+        dataDir: this.db.dataDir,
+        fetchImpl: this.fetchImpl,
+      });
+      if (!respState.cancelled && !respState.abortController.signal.aborted && synth.buffer.length > 0) {
+        if (!synth.isFallback && !isValidWavBuffer(synth.buffer)) {
+          sendEvent('response.audio.mp3', {
+            response_id: respId,
+            item_id: outItemId,
+            chunk_index: 0,
+            is_chunk: true,
+            audio: synth.buffer.toString('base64'),
+            mimeType: synth.contentType,
+          });
+        } else if (!synth.isFallback || this.isDemoVoiceMode(session.agentId)) {
+          const botPcm = isValidWavBuffer(synth.buffer)
+            ? synth.buffer.subarray(44)
+            : synthesizeDemoWav(speakable, activeCall.voice).pcm;
+          const chunkBytes = 4800;
+          for (let off = 0; off < botPcm.length; off += chunkBytes) {
+            if (respState.cancelled || respState.abortController.signal.aborted) break;
+            sendEvent('response.audio.delta', {
+              response_id: respId,
+              item_id: outItemId,
+              delta: botPcm.subarray(off, Math.min(botPcm.length, off + chunkBytes)).toString('base64'),
+            });
+          }
+        }
+      }
+    }
+
+    if (respState.cancelled || respState.abortController.signal.aborted) {
+      setActiveResponse?.(null);
+      return;
+    }
+
+    respState.completed = true;
+    callTurns.push({ speaker: 'assistant', text, timestampMs: Date.now(), hasCachedAudio: false });
+    onAssistantSpoken?.(text);
+    sendEvent('response.audio_transcript.done', { response_id: respId, item_id: outItemId, transcript: text });
+    sendEvent('response.audio.done', { response_id: respId });
+    sendEvent('response.playback.done', { response_id: respId, item_id: outItemId });
+    sendEvent('response.done', { response: { id: respId, status: 'completed' } });
+    setActiveResponse?.(null);
+  }
+
   private onConnected(ws: WebSocket, session: PendingVoiceSession, deviceKey: string, _proto: string): void {
     const callId = session.callId || `vcall-${uuid().slice(0, 12)}`;
     const startedAt = Date.now();
@@ -1703,6 +1813,52 @@ export class VoiceGateway {
               message: err instanceof Error ? err.message : String(err),
             },
           });
+        });
+    };
+
+    activeCall.onMainThreadNotice = (notice) => {
+      const cleanSummary = notice.summary.replace(/\s+/g, ' ').trim().slice(0, 140);
+      sendEvent('voice.main_thread_update', {
+        agentId: session.agentId,
+        callId,
+        kind: notice.kind,
+        summary: cleanSummary,
+        atMs: Date.now(),
+      });
+      const isZh = (activeCall.voice.language ?? '').toLowerCase().startsWith('zh') || /[\u4e00-\u9fff]/.test(cleanSummary);
+      const spoken =
+        notice.kind === 'approval-needed'
+          ? isZh
+            ? `后台任务需要你确认审批：${cleanSummary || '请查看聊天窗口中的审批卡片。'}`
+            : `The background task needs your approval: ${cleanSummary || 'please check the approval card in chat.'}`
+          : isZh
+            ? `后台任务已经完成了：${cleanSummary}`
+            : `The background task is done: ${cleanSummary}`;
+
+      if (inSpeech || (activeResponse && !activeResponse.completed && !activeResponse.cancelled)) {
+        callTurns.push({ speaker: 'assistant', text: spoken, timestampMs: Date.now(), hasCachedAudio: false });
+        return;
+      }
+      turnQueue = turnQueue
+        .then(() =>
+          this.speakSystemNotice(
+            session,
+            activeCall,
+            sendEvent,
+            spoken,
+            callTurns,
+            (next) => {
+              activeResponse = next;
+            },
+            (spokenText) => {
+              if (spokenText.trim()) {
+                lastAssistantEchoContext = { text: spokenText.trim(), atMs: Date.now() };
+              }
+            },
+          ),
+        )
+        .catch(() => {
+          // ignore notice TTS failure
         });
     };
 
@@ -2222,7 +2378,7 @@ export class VoiceGateway {
     }
     if (!resolvedUserText) {
       // Fail closed when real audio PCM was submitted in non-demo mode and STT produced nothing
-      if (userPcm && userPcm.length > 0 && this.kernel && !this.kernel.isDemoLlmMode()) {
+      if (userPcm && userPcm.length > 0 && !this.isDemoVoiceMode(session.agentId)) {
         const sttMsg = sttErrorDetail
           ? `Speech transcription failed: ${sttErrorDetail}`
           : 'Speech transcription failed or STT provider is unconfigured';
@@ -2326,7 +2482,7 @@ export class VoiceGateway {
             audio: synth.buffer.toString('base64'),
             mimeType: synth.contentType,
           });
-        } else if (!synth.isFallback || !this.kernel || this.kernel.isDemoLlmMode()) {
+        } else if (!synth.isFallback || this.isDemoVoiceMode(session.agentId)) {
           const botPcm = isValidWavBuffer(synth.buffer)
             ? synth.buffer.subarray(44)
             : synthesizeDemoWav(speakable, activeCall.voice).pcm;
@@ -2369,10 +2525,11 @@ export class VoiceGateway {
       }
     };
 
+    const isDemoMode = this.isDemoVoiceMode(session.agentId);
     let replyText = '';
-    if (this.kernel && !this.kernel.isDemoLlmMode()) {
+    if (!isDemoMode && this.kernel) {
       const visionContext = echoHooks?.getVisionContext?.();
-      const llmRes = await this.kernel.streamVoiceTurn(
+      const llmRes = (await this.kernel.streamVoiceTurn(
         session.agentId,
         ownerUserId,
         resolvedUserText,
@@ -2380,10 +2537,32 @@ export class VoiceGateway {
         respState.abortController.signal,
         callTurns,
         visionContext,
-      );
-      if (llmRes.ok && llmRes.text) {
-        replyText = llmRes.text;
+      )) as { text: string; ok: boolean; error?: string; errorCode?: string };
+
+      if (respState.cancelled || respState.abortController.signal.aborted) {
+        await emitChain.catch(() => {});
+        recordInterruptedTurn();
+        return;
       }
+
+      if (!llmRes.ok || !llmRes.text.trim()) {
+        await emitChain.catch(() => {});
+        const errCode = llmRes.errorCode || 'voice_llm_failed';
+        const errMsg = llmRes.error || 'Voice model returned an empty reply.';
+        sendEvent('error', {
+          error: {
+            type: 'server_error',
+            code: errCode,
+            message: errMsg,
+          },
+          code: errCode,
+          message: errMsg,
+        });
+        sendEvent('response.done', { response: { id: respId, status: 'failed' } });
+        setActiveResponse?.(null);
+        return;
+      }
+      replyText = llmRes.text;
     }
 
     if (respState.cancelled || respState.abortController.signal.aborted) {

@@ -1383,8 +1383,23 @@ public final class VoiceCallEngine {
             if state == .botSpeaking {
                 state = .listening
             }
+        case "voice.main_thread_update":
+            // Spoken notices arrive separately via response.audio_transcript.* when the call is idle.
+            break
         case "error":
-            errorMessage = json["error"]?["message"]?.text ?? json["message"]?.text ?? L10n.t("语音通话发生错误", "Voice call error")
+            let errCode = json["error"]?["code"]?.text ?? json["code"]?.text ?? ""
+            let rawMsg = json["error"]?["message"]?.text ?? json["message"]?.text ?? ""
+            if errCode == "voice_llm_failed" {
+                errorMessage = rawMsg.isEmpty
+                    ? L10n.t("语音模型调用失败，请检查模型配置", "Voice model failed. Check model configuration.")
+                    : L10n.t("语音模型调用失败：\(rawMsg)", "Voice model failed: \(rawMsg)")
+            } else if errCode == "voice_empty_reply" {
+                errorMessage = rawMsg.isEmpty
+                    ? L10n.t("语音模型返回空内容，可尝试降低推理强度或切换更快的通话模型", "Voice model returned an empty reply. Try lowering effort or selecting a faster voice model.")
+                    : L10n.t("语音模型返回空内容：\(rawMsg)", "Voice model returned an empty reply: \(rawMsg)")
+            } else {
+                errorMessage = rawMsg.isEmpty ? L10n.t("语音通话发生错误", "Voice call error") : rawMsg
+            }
             state = .error
         default:
             break

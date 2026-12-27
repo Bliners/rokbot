@@ -4200,6 +4200,7 @@ private struct ModelsSettingsView: View {
     @State private var activeScenario: (key: String, zh: String, en: String)? = nil
     @State private var botModelsExpanded = false
     @State private var activeBotPicker: AgentSummary? = nil
+    @State private var activeBotVoicePicker: AgentSummary? = nil
 
     private let scenarioList: [(key: String, zh: String, en: String)] = [
         ("suggestions", "输入建议", "Suggestions"),
@@ -4307,6 +4308,7 @@ private struct ModelsSettingsView: View {
                     selectedProfileId: vm.scenarioRoutes[sc.key]?.profileId,
                     defaultProfileId: summary.defaultRoute?.profileId,
                     allowInherit: true,
+                    inheritTitle: sc.key == "voiceCall" ? L10n.t("跟随 Bot 模型", "Follow Bot model") : nil,
                     onSelectProfile: { pid, _ in
                         do {
                             try await vm.setScenarioModelRoute(scenarioKey: sc.key, profileId: pid)
@@ -4352,6 +4354,41 @@ private struct ModelsSettingsView: View {
                     onSelectEffort: { effort in
                         if let pid = eff.route?.profileId {
                             _ = try? await session.switchBotModelRoute(agentId: bot.id, profileId: pid, effort: effort)
+                        }
+                    },
+                    onRefresh: { await load() }
+                )
+            }
+        }
+        .sheet(item: $activeBotVoicePicker) { bot in
+            if let summary = vm.modelSummary {
+                let globalVoicePid = summary.voiceCallRoute?.profileId ?? vm.scenarioRoutes["voiceCall"]?.profileId
+                let hasGlobalVoice = !(globalVoicePid ?? "").isEmpty
+                HostModelPickerSheet(
+                    title: L10n.t("语音通话模型", "Voice Call Model"),
+                    subtitleTag: bot.name,
+                    profiles: summary.profiles,
+                    providers: vm.configuredProviders,
+                    catalogByProvider: catalogByProvider,
+                    selectedProfileId: summary.botVoiceRoutes[bot.id]?.profileId,
+                    defaultProfileId: summary.botRoutes[bot.id]?.profileId ?? globalVoicePid ?? summary.defaultRoute?.profileId,
+                    allowInherit: true,
+                    inheritTitle: hasGlobalVoice
+                        ? L10n.t("跟随全局通话模型", "Follow global voice model")
+                        : L10n.t("跟随 Bot 模型", "Follow Bot model"),
+                    showEffort: false,
+                    onSelectProfile: { pid, _ in
+                        do {
+                            _ = try await session.switchBotVoiceModelRoute(agentId: bot.id, profileId: pid)
+                            statusBanner = pid == nil
+                                ? L10n.t("已恢复跟随 Bot/全局通话模型", "Voice call model reset to inherit")
+                                : L10n.t("已更新语音通话模型，下一句生效", "Voice call model updated for next turn")
+                            RokBotHaptics.confirm()
+                            return true
+                        } catch {
+                            RokBotHaptics.reject()
+                            self.error = error.localizedDescription
+                            return false
                         }
                     },
                     onRefresh: { await load() }
@@ -5221,7 +5258,7 @@ private struct ModelsSettingsView: View {
                                     .font(.system(size: 14))
                                     .foregroundStyle(p.textPrimary)
                                 Spacer()
-                                Text(curProf?.name ?? L10n.t("沿用默认路由", "Follow default route"))
+                                Text(curProf?.name ?? (sc.key == "voiceCall" ? L10n.t("跟随 Bot 模型", "Follow Bot model") : L10n.t("沿用默认路由", "Follow default route")))
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(p.textMuted)
                                     .lineLimit(1)
@@ -5245,7 +5282,12 @@ private struct ModelsSettingsView: View {
         bots: [AgentSummary],
         palette p: RokBotPalette
     ) -> some View {
-        let overrideCount = bots.filter { !(summary.botRoutes[$0.id]?.profileId ?? "").isEmpty }.count
+        let overrideCount = bots.filter {
+            !(summary.botRoutes[$0.id]?.profileId ?? "").isEmpty ||
+            !(summary.botVoiceRoutes[$0.id]?.profileId ?? "").isEmpty
+        }.count
+        let globalVoicePid = summary.voiceCallRoute?.profileId ?? vm.scenarioRoutes["voiceCall"]?.profileId
+        let hasGlobalVoice = !(globalVoicePid ?? "").isEmpty
         RokBotCardGroup {
             VStack(spacing: 0) {
                 Button {
@@ -5302,8 +5344,38 @@ private struct ModelsSettingsView: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(p.textMuted)
                             }
-                            .padding(.horizontal, 14)
+                                .padding(.horizontal, 14)
                             .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+
+                        let voiceRoute = summary.botVoiceRoutes[bot.id]
+                        let voiceProf = summary.profile(for: voiceRoute?.profileId)
+                        Button {
+                            RokBotHaptics.tick()
+                            activeBotVoicePicker = bot
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "phone.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(p.textMuted)
+                                Text(L10n.t("语音通话模型", "Voice call model"))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(p.textSecondary)
+                                Spacer()
+                                Text(voiceProf?.name ?? (hasGlobalVoice ? L10n.t("跟随全局通话模型", "Follow global voice model") : L10n.t("跟随 Bot 模型", "Follow Bot model")))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(voiceProf != nil ? p.textPrimary : p.textMuted)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(p.textMuted)
+                            }
+                            .padding(.leading, 52)
+                            .padding(.trailing, 14)
+                            .padding(.top, 2)
+                            .padding(.bottom, 10)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }

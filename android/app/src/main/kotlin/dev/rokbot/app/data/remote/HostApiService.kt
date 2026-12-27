@@ -183,6 +183,16 @@ internal fun synthesizeModelSummaryFromLegacy(
             botRoutes[agentId] = it
         }
     }
+    val voiceCallRoute = ((cfg["scenarioRoutes"] as? JsonObject)?.get("voiceCall") as? JsonObject)?.let {
+        runCatching { json.decodeFromJsonElement<RouteInfo>(it) }.getOrNull()
+    }
+    val botVoiceRoutes = mutableMapOf<String, RouteInfo>()
+    (cfg["botVoiceRoutes"] as? JsonObject)?.forEach { (agentId, routeElem) ->
+        val routeObj = routeElem as? JsonObject ?: return@forEach
+        runCatching { json.decodeFromJsonElement<RouteInfo>(routeObj) }.getOrNull()?.let {
+            botVoiceRoutes[agentId] = it
+        }
+    }
     val revision = (rawResp["reload"] as? JsonObject)?.get("revision")?.str ?: "0"
     val canConfigure = rawResp["canConfigureModel"]?.boolVal ?: false
     val okFlag = rawResp["ok"]?.boolVal ?: true
@@ -191,6 +201,8 @@ internal fun synthesizeModelSummaryFromLegacy(
         revision = revision,
         defaultRoute = defaultRoute,
         botRoutes = botRoutes,
+        voiceCallRoute = voiceCallRoute,
+        botVoiceRoutes = botVoiceRoutes,
         profiles = summaryProfiles,
         canEditDefaultRoute = canConfigure
     )
@@ -2184,6 +2196,7 @@ class HostApiService(
                     put("profiles", profiles)
                     currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
                     put("botRoutes", JsonObject(existingBotRoutes))
+                    currentCfg["botVoiceRoutes"]?.let { put("botVoiceRoutes", it) }
                     currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
                     currentCfg["adaptiveRouting"]?.let { put("adaptiveRouting", it) }
                     if (rawResp["routingMigrated"]?.boolVal == true) {
@@ -2200,6 +2213,74 @@ class HostApiService(
                 agentId = agentId,
                 applied = "next_turn",
                 wasBusy = false,
+                route = nextRouteModel,
+                revision = rev
+            )
+        }
+    }
+
+    suspend fun switchBotVoiceModelRoute(
+        agentId: String,
+        profileId: String?,
+        effort: String? = null
+    ): SetBotVoiceModelRouteResponse {
+        val body = buildJsonObject {
+            if (profileId.isNullOrBlank()) {
+                put("profileId", JsonNull)
+            } else {
+                put("profileId", profileId)
+            }
+            if (!effort.isNullOrBlank()) {
+                put("effort", effort)
+            }
+        }
+        return try {
+            postJson("/local/agents/${encodeSegment(agentId)}/voice-model", body)
+        } catch (e: HostHttpException) {
+            if (e.statusCode != 404 && e.statusCode != 405 && e.statusCode != 501) throw e
+            val rawResp = getModelConfigRaw() ?: throw e
+            val currentCfg = rawResp["config"] as? JsonObject ?: rawResp
+            val providers = currentCfg["providers"] as? JsonArray ?: JsonArray(emptyList())
+            val profiles = currentCfg["profiles"] as? JsonArray ?: JsonArray(emptyList())
+            val existingVoiceRoutes = (currentCfg["botVoiceRoutes"] as? JsonObject)?.toMutableMap() ?: mutableMapOf()
+            var nextRouteObj: JsonObject? = null
+            var nextRouteModel: RouteInfo? = null
+            if (profileId.isNullOrBlank()) {
+                existingVoiceRoutes.remove(agentId)
+            } else {
+                val existing = existingVoiceRoutes[agentId] as? JsonObject
+                val coercedEffort = coerceLegacyEffort(
+                    profileId = profileId,
+                    requestedEffort = effort ?: existing?.get("effort")?.str,
+                    profiles = profiles
+                )
+                nextRouteObj = buildJsonObject {
+                    put("profileId", profileId)
+                    put("effort", coercedEffort)
+                }
+                existingVoiceRoutes[agentId] = nextRouteObj
+                nextRouteModel = runCatching { json.decodeFromJsonElement<RouteInfo>(nextRouteObj) }.getOrNull()
+            }
+            val saveBody = buildJsonObject {
+                put("version", currentCfg["version"]?.intVal ?: 1)
+                put("providers", providers)
+                put("profiles", profiles)
+                currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
+                currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+                put("botVoiceRoutes", JsonObject(existingVoiceRoutes))
+                currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
+                currentCfg["adaptiveRouting"]?.let { put("adaptiveRouting", it) }
+                if (rawResp["routingMigrated"]?.boolVal == true) {
+                    put("migrateLegacyRouting", true)
+                }
+            }
+            val saved = putJson<JsonElement>("/local/model", saveBody) as? JsonObject
+            val rev = (saved?.get("reload") as? JsonObject)?.get("revision")?.str
+                ?: (rawResp["reload"] as? JsonObject)?.get("revision")?.str
+                ?: "0"
+            SetBotVoiceModelRouteResponse(
+                ok = true,
+                agentId = agentId,
                 route = nextRouteModel,
                 revision = rev
             )
@@ -2257,6 +2338,7 @@ class HostApiService(
                     put("profiles", profiles)
                     put("defaultRoute", nextDefaultObj ?: JsonNull)
                     currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+                    currentCfg["botVoiceRoutes"]?.let { put("botVoiceRoutes", it) }
                     currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
                     currentCfg["adaptiveRouting"]?.let { put("adaptiveRouting", it) }
                     if (rawResp["routingMigrated"]?.boolVal == true) {
@@ -3287,6 +3369,7 @@ class HostApiService(
                 put("effort", effort)
             }
             currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+            currentCfg["botVoiceRoutes"]?.let { put("botVoiceRoutes", it) }
             currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
         }
         return runCatching {
@@ -3316,6 +3399,7 @@ class HostApiService(
             put("profiles", profiles)
             currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
             currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+            currentCfg["botVoiceRoutes"]?.let { put("botVoiceRoutes", it) }
             putJsonObject("scenarioRoutes") {
                 prevScenarios?.forEach { (k, v) ->
                     if (k != scenarioKey) put(k, v)
@@ -3434,6 +3518,7 @@ class HostApiService(
             put("profiles", nextProfiles)
             currentCfg["defaultRoute"]?.let { put("defaultRoute", it) }
             currentCfg["botRoutes"]?.let { put("botRoutes", it) }
+            currentCfg["botVoiceRoutes"]?.let { put("botVoiceRoutes", it) }
             currentCfg["scenarioRoutes"]?.let { put("scenarioRoutes", it) }
         }
         return if (runCatching { putJson<JsonElement>("/local/model", nextCfg) }.isSuccess) {

@@ -801,6 +801,7 @@ export class HostDatabase {
           fallbacks: [],
         },
         botRoutes: {},
+        botVoiceRoutes: {},
         scenarioRoutes: {},
       };
       this.db

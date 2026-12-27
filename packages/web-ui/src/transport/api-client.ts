@@ -111,8 +111,12 @@ import type {
   SendPromptResponse,
   SetBotModelRoute,
   SetBotModelRouteResponse,
+  SetBotVoiceModelRoute,
+  SetBotVoiceModelRouteResponse,
   SetDefaultModelRoute,
   SetDefaultModelRouteResponse,
+  SetVoiceCallModelRoute,
+  SetVoiceCallModelRouteResponse,
   SkillDiffResponse,
   SkillReviewsResponse,
   SkillsListResponse,
@@ -1848,6 +1852,8 @@ export class RokBotApi {
             revision: legacy.reload?.revision ?? '0',
             defaultRoute: legacy.config.defaultRoute ?? null,
             botRoutes: legacy.config.botRoutes ?? {},
+            voiceCallRoute: legacy.config.scenarioRoutes?.voiceCall ?? null,
+            botVoiceRoutes: legacy.config.botVoiceRoutes ?? {},
             profiles,
             canEditDefaultRoute: Boolean(legacy.canConfigureModel),
           };
@@ -1860,6 +1866,8 @@ export class RokBotApi {
         revision: '0',
         defaultRoute: null,
         botRoutes: {},
+        voiceCallRoute: null,
+        botVoiceRoutes: {},
         profiles: [],
         canEditDefaultRoute: false,
       };
@@ -1931,6 +1939,94 @@ export class RokBotApi {
         applied: 'next_turn',
         wasBusy: false,
         route: nextRoute,
+        revision: saved?.reload?.revision ?? legacy.reload?.revision ?? '0',
+      };
+    }
+  }
+
+  async setBotVoiceModelRoute(
+    agentId: string,
+    body: SetBotVoiceModelRoute,
+  ): Promise<SetBotVoiceModelRouteResponse> {
+    try {
+      const r = await this.transport.request<SetBotVoiceModelRouteResponse>({
+        method: 'POST',
+        path: `/local/agents/${encodeURIComponent(agentId)}/voice-model`,
+        body,
+      });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      const legacy = await this.getModelConfig();
+      if (!legacy?.ok || !legacy.config) throw err;
+      const nextBotVoiceRoutes = { ...(legacy.config.botVoiceRoutes ?? {}) };
+      let nextRoute: SetBotVoiceModelRouteResponse['route'] = null;
+      if (body.profileId === null) {
+        delete nextBotVoiceRoutes[agentId];
+      } else {
+        const existing = nextBotVoiceRoutes[agentId];
+        const effort = this.coerceRouteEffort(
+          body.profileId,
+          body.effort ?? existing?.effort ?? 'default',
+          legacy.config.profiles ?? [],
+        );
+        nextRoute = {
+          profileId: body.profileId,
+          effort: effort as NonNullable<SetBotVoiceModelRouteResponse['route']>['effort'],
+        };
+        nextBotVoiceRoutes[agentId] = nextRoute;
+      }
+      const saved = await this.updateModelConfig({
+        ...legacy.config,
+        botVoiceRoutes: nextBotVoiceRoutes,
+        ...(legacy.routingMigrated === true ? { migrateLegacyRouting: true } : {}),
+      });
+      return {
+        ok: Boolean(saved?.ok),
+        agentId,
+        route: nextRoute,
+        revision: saved?.reload?.revision ?? legacy.reload?.revision ?? '0',
+      };
+    }
+  }
+
+  async setVoiceCallModelRoute(body: SetVoiceCallModelRoute): Promise<SetVoiceCallModelRouteResponse> {
+    try {
+      const r = await this.transport.request<SetVoiceCallModelRouteResponse>({
+        method: 'POST',
+        path: '/local/model/voice-call-route',
+        body,
+      });
+      return r.data;
+    } catch (err) {
+      if (!isLegacyNotFoundError(err)) throw err;
+      const legacy = await this.getModelConfig();
+      if (!legacy?.ok || !legacy.config) throw err;
+      const nextScenarioRoutes = { ...(legacy.config.scenarioRoutes ?? {}) };
+      let nextRoute: SetVoiceCallModelRouteResponse['voiceCallRoute'] = null;
+      if (body.profileId === null) {
+        delete nextScenarioRoutes.voiceCall;
+      } else {
+        const existing = nextScenarioRoutes.voiceCall;
+        const effort = this.coerceRouteEffort(
+          body.profileId,
+          body.effort ?? existing?.effort ?? 'default',
+          legacy.config.profiles ?? [],
+        );
+        nextRoute = {
+          profileId: body.profileId,
+          effort: effort as NonNullable<SetVoiceCallModelRouteResponse['voiceCallRoute']>['effort'],
+        };
+        nextScenarioRoutes.voiceCall = nextRoute;
+      }
+      const saved = await this.updateModelConfig({
+        ...legacy.config,
+        scenarioRoutes: nextScenarioRoutes,
+        ...(legacy.routingMigrated === true ? { migrateLegacyRouting: true } : {}),
+      });
+      return {
+        ok: Boolean(saved?.ok),
+        voiceCallRoute: nextRoute,
         revision: saved?.reload?.revision ?? legacy.reload?.revision ?? '0',
       };
     }

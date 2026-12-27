@@ -1306,6 +1306,7 @@ data class ModelConfigPublic(
     val profiles: List<ModelProfileInfo> = emptyList(),
     val defaultRoute: RouteInfo? = null,
     val botRoutes: Map<String, RouteInfo> = emptyMap(),
+    val botVoiceRoutes: Map<String, RouteInfo> = emptyMap(),
     val scenarioRoutes: Map<String, RouteInfo> = emptyMap()
 )
 
@@ -1397,6 +1398,8 @@ data class ModelSummaryResponse(
     val revision: String = "0",
     val defaultRoute: RouteInfo? = null,
     val botRoutes: Map<String, RouteInfo> = emptyMap(),
+    val voiceCallRoute: RouteInfo? = null,
+    val botVoiceRoutes: Map<String, RouteInfo> = emptyMap(),
     val profiles: List<ModelSummaryProfile> = emptyList(),
     val canEditDefaultRoute: Boolean = false
 )
@@ -1407,6 +1410,14 @@ data class SetBotModelRouteResponse(
     val agentId: String = "",
     val applied: String = "immediate",
     val wasBusy: Boolean = false,
+    val route: RouteInfo? = null,
+    val revision: String = ""
+)
+
+@Serializable
+data class SetBotVoiceModelRouteResponse(
+    val ok: Boolean = true,
+    val agentId: String = "",
     val route: RouteInfo? = null,
     val revision: String = ""
 )

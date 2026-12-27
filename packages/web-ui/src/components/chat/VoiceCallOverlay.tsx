@@ -432,6 +432,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const pushToast = useUiStore((s) => s.pushToast);
   const lang = useSessionStore((s) => s.lang);
   const hostId = useSessionStore((s) => s.hostId);
+  const modelSummary = useSessionStore((s) => s.modelSummary);
+  const switchBotVoiceModelRoute = useSessionStore((s) => s.switchBotVoiceModelRoute);
   const agents = useRosterStore((s) => s.agents);
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
   const upsertAgent = useRosterStore((s) => s.upsertAgent);
@@ -1373,6 +1375,22 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                   );
                 }
                 setActivity('agent-thinking');
+              } else if (msg.type === 'voice.main_thread_update') {
+                const upd = msg as { kind?: string; summary?: string };
+                const cleanSum = (upd.summary ?? '').trim();
+                const noticeText =
+                  upd.kind === 'approval-needed'
+                    ? bi(
+                        `后台任务需要审批：${cleanSum || '请查看聊天窗口'}`,
+                        `Background task needs approval: ${cleanSum || 'check chat'}`,
+                        lang,
+                      )
+                    : bi(
+                        `后台任务已完成${cleanSum ? `：${cleanSum}` : ''}`,
+                        `Background task completed${cleanSum ? `: ${cleanSum}` : ''}`,
+                        lang,
+                      );
+                pushToast(noticeText, upd.kind === 'approval-needed' ? 'warning' : 'success');
               } else if (msg.type === 'error') {
                 const errPayload = msg as {
                   error?: { code?: string; message?: string };
@@ -1394,7 +1412,19 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                           'Text-to-speech (TTS) is unavailable or unconfigured. Check Admin voice settings.',
                           lang,
                         )
-                      : rawErrMsg || bi('语音服务异常，请重试', 'Voice service error, please retry', lang);
+                      : errCode === 'voice_llm_failed'
+                        ? bi(
+                            `语音模型调用失败：${rawErrMsg || '请检查模型配置'}`,
+                            `Voice model failed: ${rawErrMsg || 'check model configuration'}`,
+                            lang,
+                          )
+                        : errCode === 'voice_empty_reply'
+                          ? bi(
+                              `语音模型返回空内容：${rawErrMsg || '可尝试降低推理强度或切换更快的通话模型'}`,
+                              `Voice model returned an empty reply: ${rawErrMsg || 'try lowering effort or choosing a faster voice model'}`,
+                              lang,
+                            )
+                          : rawErrMsg || bi('语音服务异常，请重试', 'Voice service error, please retry', lang);
                 setActivity('quiet');
                 setVoiceError(friendlyMsg);
                 pushToast(friendlyMsg, 'danger');
@@ -2024,6 +2054,47 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       </div>
 
       {/* Language selector */}
+      {agentId && modelSummary?.profiles && modelSummary.profiles.length > 0 && (() => {
+        const currentVoiceProfileId = modelSummary.botVoiceRoutes?.[agentId]?.profileId ?? '';
+        const globalVoiceProfileId = modelSummary.voiceCallRoute?.profileId ?? '';
+        return (
+          <div className="space-y-1.5">
+            <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+              {bi('通话模型', 'Voice Model', lang)}
+            </div>
+            <select
+              data-testid="voice-call-model-select"
+              value={currentVoiceProfileId}
+              onChange={(e) => {
+                const next = e.target.value;
+                void switchBotVoiceModelRoute(agentId, { profileId: next || null })
+                  .then(() => {
+                    pushToast(
+                      bi('已更新语音通话模型，下一句生效', 'Voice call model updated for next turn', lang),
+                      'success',
+                    );
+                  })
+                  .catch((err) => {
+                    pushToast(err instanceof Error ? err.message : bi('切换失败', 'Switch failed', lang), 'danger');
+                  });
+              }}
+              className="w-full h-8 px-2.5 rounded-lg border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
+            >
+              <option value="">
+                {globalVoiceProfileId
+                  ? bi('跟随全局通话模型', 'Follow global voice model', lang)
+                  : bi('跟随 Bot 模型', 'Follow Bot model', lang)}
+              </option>
+              {modelSummary.profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name || p.model} · {p.model}
+                </option>
+              ))}
+            </select>
+          </div>
+        );
+      })()}
+
       <div className="space-y-1.5">
         <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
           {bi('语言', 'Language', lang)}

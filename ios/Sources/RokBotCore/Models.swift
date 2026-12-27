@@ -5209,6 +5209,8 @@ public struct ModelSummaryResponse: Sendable, Hashable, Codable {
     public var revision: String
     public var defaultRoute: ModelRoute?
     public var botRoutes: [String: ModelRoute]
+    public var voiceCallRoute: ModelRoute?
+    public var botVoiceRoutes: [String: ModelRoute]
     public var profiles: [ModelSummaryProfile]
     public var canEditDefaultRoute: Bool
 
@@ -5217,6 +5219,8 @@ public struct ModelSummaryResponse: Sendable, Hashable, Codable {
         revision: String = "",
         defaultRoute: ModelRoute? = nil,
         botRoutes: [String: ModelRoute] = [:],
+        voiceCallRoute: ModelRoute? = nil,
+        botVoiceRoutes: [String: ModelRoute] = [:],
         profiles: [ModelSummaryProfile] = [],
         canEditDefaultRoute: Bool = false
     ) {
@@ -5224,6 +5228,8 @@ public struct ModelSummaryResponse: Sendable, Hashable, Codable {
         self.revision = revision
         self.defaultRoute = defaultRoute
         self.botRoutes = botRoutes
+        self.voiceCallRoute = voiceCallRoute
+        self.botVoiceRoutes = botVoiceRoutes
         self.profiles = profiles
         self.canEditDefaultRoute = canEditDefaultRoute
     }
@@ -5244,6 +5250,15 @@ public struct ModelSummaryResponse: Sendable, Hashable, Codable {
                 }
             }
         }
+        let voiceCallRoute = json["voiceCallRoute"].flatMap { $0 == .null ? nil : ModelRoute(json: $0) }
+        var botVoiceRoutes: [String: ModelRoute] = [:]
+        if let rawVoiceRoutes = json["botVoiceRoutes"]?.object {
+            for (agentId, val) in rawVoiceRoutes {
+                if let route = ModelRoute(json: val) {
+                    botVoiceRoutes[agentId] = route
+                }
+            }
+        }
         let profiles = (json["profiles"]?.array ?? []).compactMap(ModelSummaryProfile.init(json:))
         let canEdit = json["canEditDefaultRoute"]?.bool ?? false
         self.init(
@@ -5251,6 +5266,8 @@ public struct ModelSummaryResponse: Sendable, Hashable, Codable {
             revision: revision,
             defaultRoute: defaultRoute,
             botRoutes: botRoutes,
+            voiceCallRoute: voiceCallRoute,
+            botVoiceRoutes: botVoiceRoutes,
             profiles: profiles,
             canEditDefaultRoute: canEdit
         )
@@ -5329,6 +5346,34 @@ public struct SetBotModelRouteResult: Sendable, Hashable, Codable {
             applied: json["applied"]?.text ?? ((json["wasBusy"]?.bool ?? false) ? "next_turn" : "immediate"),
             wasBusy: json["wasBusy"]?.bool ?? false,
             route: json["route"].flatMap(ModelRoute.init(json:)),
+            revision: json["revision"]?.text ?? ""
+        )
+    }
+}
+
+public struct SetBotVoiceModelRouteResult: Sendable, Hashable, Codable {
+    public var ok: Bool
+    public var agentId: String
+    public var route: ModelRoute?
+    public var revision: String
+
+    public init(
+        ok: Bool = true,
+        agentId: String,
+        route: ModelRoute? = nil,
+        revision: String = ""
+    ) {
+        self.ok = ok
+        self.agentId = agentId
+        self.route = route
+        self.revision = revision
+    }
+
+    public init(json: JSONValue, fallbackAgentId: String = "") {
+        self.init(
+            ok: json["ok"]?.bool ?? true,
+            agentId: json["agentId"]?.text ?? fallbackAgentId,
+            route: json["route"].flatMap { $0 == .null ? nil : ModelRoute(json: $0) },
             revision: json["revision"]?.text ?? ""
         )
     }
