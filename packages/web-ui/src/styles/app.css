@@ -721,6 +721,7 @@ html.rok-transparent-shell #root {
 .rok-table-wrap {
   width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
   max-width: 100%;
 }
@@ -748,6 +749,7 @@ html.rok-transparent-shell #root {
 .rok-table-fullscreen {
   margin: 0;
   overflow: auto;
+  overscroll-behavior-x: contain;
 }
 
 .rok-table-fullscreen > .rok-table-wrap {
@@ -971,29 +973,58 @@ html.rok-transparent-shell #root {
   background-color: rgba(210, 210, 224, 0.54);
 }
 
-/* Keep table scrollbars visible at rest so desktop mouse users can see and drag horizontal/vertical thumbs */
+/* Keep table scrollbars visible at rest so desktop mouse users can see and drag horizontal/vertical thumbs.
+   Reset standard scrollbar-width/scrollbar-color to auto on Chromium/WebKit (including .rok-scrolling and dark mode)
+   so ::-webkit-scrollbar renders an always-visible thumb even under macOS overlay-scrollbar defaults;
+   fall back to standard scrollbar-color only on engines without ::-webkit-scrollbar (Firefox). */
 .rok-table-wrap,
-.rok-table-fullscreen {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(120, 120, 128, 0.34) transparent;
+.rok-table-fullscreen,
+.rok-table-wrap.rok-scrolling,
+.rok-table-fullscreen.rok-scrolling,
+:is([data-theme="dark"], .dark) .rok-table-wrap,
+:is([data-theme="dark"], .dark) .rok-table-fullscreen,
+:is([data-theme="dark"], .dark) .rok-table-wrap.rok-scrolling,
+:is([data-theme="dark"], .dark) .rok-table-fullscreen.rok-scrolling {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rok-table-wrap,
+  :root:not([data-theme="light"]) .rok-table-fullscreen,
+  :root:not([data-theme="light"]) .rok-table-wrap.rok-scrolling,
+  :root:not([data-theme="light"]) .rok-table-fullscreen.rok-scrolling {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
 }
 
 .rok-table-wrap::-webkit-scrollbar,
 .rok-table-fullscreen::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
+  background: transparent;
+}
+
+.rok-table-wrap::-webkit-scrollbar-track,
+.rok-table-fullscreen::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .rok-table-wrap::-webkit-scrollbar-thumb,
-.rok-table-fullscreen::-webkit-scrollbar-thumb {
-  background-color: rgba(120, 120, 128, 0.34);
+.rok-table-fullscreen::-webkit-scrollbar-thumb,
+.rok-table-wrap.rok-scrolling::-webkit-scrollbar-thumb,
+.rok-table-fullscreen.rok-scrolling::-webkit-scrollbar-thumb {
+  background-color: rgba(120, 120, 128, 0.36);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 .rok-table-wrap::-webkit-scrollbar-thumb:hover,
-.rok-table-fullscreen::-webkit-scrollbar-thumb:hover {
+.rok-table-fullscreen::-webkit-scrollbar-thumb:hover,
+.rok-table-wrap.rok-scrolling::-webkit-scrollbar-thumb:hover,
+.rok-table-fullscreen.rok-scrolling::-webkit-scrollbar-thumb:hover {
   background-color: rgba(120, 120, 128, 0.58);
 }
 
@@ -1002,25 +1033,60 @@ html.rok-transparent-shell #root {
   background: transparent;
 }
 
-[data-theme="dark"] .rok-table-wrap,
-.dark .rok-table-wrap,
-[data-theme="dark"] .rok-table-fullscreen,
-.dark .rok-table-fullscreen {
-  scrollbar-color: rgba(210, 210, 224, 0.34) transparent;
+:is([data-theme="dark"], .dark) .rok-table-wrap::-webkit-scrollbar-thumb,
+:is([data-theme="dark"], .dark) .rok-table-fullscreen::-webkit-scrollbar-thumb,
+:is([data-theme="dark"], .dark) .rok-table-wrap.rok-scrolling::-webkit-scrollbar-thumb,
+:is([data-theme="dark"], .dark) .rok-table-fullscreen.rok-scrolling::-webkit-scrollbar-thumb {
+  background-color: rgba(210, 210, 224, 0.36);
 }
 
-[data-theme="dark"] .rok-table-wrap::-webkit-scrollbar-thumb,
-.dark .rok-table-wrap::-webkit-scrollbar-thumb,
-[data-theme="dark"] .rok-table-fullscreen::-webkit-scrollbar-thumb,
-.dark .rok-table-fullscreen::-webkit-scrollbar-thumb {
-  background-color: rgba(210, 210, 224, 0.34);
-}
-
-[data-theme="dark"] .rok-table-wrap::-webkit-scrollbar-thumb:hover,
-.dark .rok-table-wrap::-webkit-scrollbar-thumb:hover,
-[data-theme="dark"] .rok-table-fullscreen::-webkit-scrollbar-thumb:hover,
-.dark .rok-table-fullscreen::-webkit-scrollbar-thumb:hover {
+:is([data-theme="dark"], .dark) .rok-table-wrap::-webkit-scrollbar-thumb:hover,
+:is([data-theme="dark"], .dark) .rok-table-fullscreen::-webkit-scrollbar-thumb:hover,
+:is([data-theme="dark"], .dark) .rok-table-wrap.rok-scrolling::-webkit-scrollbar-thumb:hover,
+:is([data-theme="dark"], .dark) .rok-table-fullscreen.rok-scrolling::-webkit-scrollbar-thumb:hover {
   background-color: rgba(210, 210, 224, 0.58);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rok-table-wrap::-webkit-scrollbar-thumb,
+  :root:not([data-theme="light"]) .rok-table-fullscreen::-webkit-scrollbar-thumb,
+  :root:not([data-theme="light"]) .rok-table-wrap.rok-scrolling::-webkit-scrollbar-thumb,
+  :root:not([data-theme="light"]) .rok-table-fullscreen.rok-scrolling::-webkit-scrollbar-thumb {
+    background-color: rgba(210, 210, 224, 0.36);
+  }
+
+  :root:not([data-theme="light"]) .rok-table-wrap::-webkit-scrollbar-thumb:hover,
+  :root:not([data-theme="light"]) .rok-table-fullscreen::-webkit-scrollbar-thumb:hover,
+  :root:not([data-theme="light"]) .rok-table-wrap.rok-scrolling::-webkit-scrollbar-thumb:hover,
+  :root:not([data-theme="light"]) .rok-table-fullscreen.rok-scrolling::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(210, 210, 224, 0.58);
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .rok-table-wrap,
+  .rok-table-fullscreen,
+  .rok-table-wrap.rok-scrolling,
+  .rok-table-fullscreen.rok-scrolling {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(120, 120, 128, 0.36) transparent;
+  }
+
+  :is([data-theme="dark"], .dark) .rok-table-wrap,
+  :is([data-theme="dark"], .dark) .rok-table-fullscreen,
+  :is([data-theme="dark"], .dark) .rok-table-wrap.rok-scrolling,
+  :is([data-theme="dark"], .dark) .rok-table-fullscreen.rok-scrolling {
+    scrollbar-color: rgba(210, 210, 224, 0.36) transparent;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .rok-table-wrap,
+    :root:not([data-theme="light"]) .rok-table-fullscreen,
+    :root:not([data-theme="light"]) .rok-table-wrap.rok-scrolling,
+    :root:not([data-theme="light"]) .rok-table-fullscreen.rok-scrolling {
+      scrollbar-color: rgba(210, 210, 224, 0.36) transparent;
+    }
+  }
 }
 
 /* Hide scrollbars cleanly where horizontal tab bars or suggestion chips scroll */

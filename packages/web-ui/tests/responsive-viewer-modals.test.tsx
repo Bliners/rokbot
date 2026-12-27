@@ -150,10 +150,14 @@ describe('Responsive elastic sizing for content viewer modals', () => {
     expect(modalBody.className).toContain('min-w-0');
 
     const css = fs.readFileSync(path.resolve(__dirname, '../src/styles/app.css'), 'utf8');
+    expect(css).toMatch(/\.rok-table-wrap\s*\{[^}]*overscroll-behavior-x:\s*contain/s);
+    expect(css).toMatch(/\.rok-table-fullscreen\s*\{[^}]*overscroll-behavior-x:\s*contain/s);
     expect(css).toMatch(/\.rok-table-fullscreen\s*>\s*\.rok-table-wrap\s*\{[^}]*overflow:\s*visible/s);
     expect(css).toMatch(/\.rok-table-fullscreen\s+\.rok-table-wrap\s+table\s*\{[^}]*width:\s*100%/s);
     expect(css).toMatch(/\.rok-table-fullscreen\s+\.rok-table-wrap\s+th,\s*\.rok-table-fullscreen\s+\.rok-table-wrap\s+td\s*\{[^}]*max-width:\s*none/s);
-    expect(css).toMatch(/\.rok-table-wrap,\s*\.rok-table-fullscreen\s*\{[^}]*scrollbar-color:\s*rgba\(/s);
-    expect(css).toMatch(/\[data-theme="dark"\]\s+\.rok-table-fullscreen[^{]*\{[^}]*scrollbar-color:\s*rgba\(/s);
+    expect(css).toMatch(/\.rok-table-wrap,\s*\.rok-table-fullscreen,\s*\.rok-table-wrap\.rok-scrolling[^{]*\{[^}]*scrollbar-width:\s*auto;\s*scrollbar-color:\s*auto;/s);
+    expect(css).toMatch(/\.rok-table-wrap::-webkit-scrollbar-thumb[^{]*\{[^}]*background-color:\s*rgba\(/s);
+    expect(css).toMatch(/:is\(\[data-theme="dark"\],\s*\.dark\)\s+\.rok-table-wrap::-webkit-scrollbar-thumb[^{]*\{[^}]*background-color:\s*rgba\(/s);
+    expect(css).toMatch(/@supports\s+not\s+selector\(::-webkit-scrollbar\)\s*\{[\s\S]*?scrollbar-width:\s*thin;\s*scrollbar-color:\s*rgba\(/s);
   });
 });
