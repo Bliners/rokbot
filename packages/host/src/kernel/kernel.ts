@@ -11,6 +11,7 @@ import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
+import { ApprovalExpirySweeper } from './approval-expiry.js';
 import { classifyAutoReviewAction, type AutoReviewAppliedRule } from './auto-review.js';
 import {
   buildVoiceOrchestrationTools,
@@ -616,6 +617,7 @@ export class AgentKernel {
   readonly proactive: ProactiveEngine;
   readonly subagents: SubagentRuntime;
   readonly summarizer: SummarizationOrchestrator;
+  readonly approvalExpiry: ApprovalExpirySweeper;
   readonly pendingBatches: PendingToolBatchStore;
   readonly checkpointWrites: FireAndForgetCheckpointWrites;
   readonly contextCacheTracker: ContextCacheTracker;
@@ -638,6 +640,17 @@ export class AgentKernel {
     this.prompts = new PromptAssembler(db);
     this.summarizer = new SummarizationOrchestrator();
     this.pendingBatches = new PendingToolBatchStore();
+    this.approvalExpiry = new ApprovalExpirySweeper({
+      listPending: () => {
+        if (!db.db.open) return [];
+        return db.db
+          .prepare(
+            'SELECT agent_id AS agentId, entry_id AS entryId, expires_at_ms AS expiresAtMs FROM approvals WHERE status = ? ORDER BY created_at_ms ASC',
+          )
+          .all('pending') as Array<{ agentId: string; entryId: string; expiresAtMs: number | null }>;
+      },
+      expire: (agentId, entryId) => this.resolveApproval({ agentId, entryId, decision: 'expire' }),
+    });
     this.checkpointWrites = new FireAndForgetCheckpointWrites();
     this.contextCacheTracker = new ContextCacheTracker();
     this.pendingWorkLedger = new PendingWorkLedger(db);
@@ -1243,6 +1256,7 @@ export class AgentKernel {
   }
 
   async stopAll(): Promise<void> {
+    this.approvalExpiry.stop();
     this.backgroundWatchdog.stop();
     this.pendingWorkLedger.shuttingDown = true;
     const parentIds = new Set<string>(this.activeAborts.keys());
@@ -3265,7 +3279,9 @@ export class AgentKernel {
       includeUserTimestamps: true,
       pinSystemBaseline: true,
     });
-    if (messages.length > 0 && messages[messages.length - 1]!.role === 'assistant') {
+    const lastMsg = messages[messages.length - 1];
+    const hasNonSystem = messages.some((m) => m.role !== 'system');
+    if (lastMsg && (lastMsg.role === 'assistant' || lastMsg.role === 'tool' || !hasNonSystem)) {
       messages.push({
         role: 'user',
         content: '[System: Continue the conversation based on the latest completed action and respond to the user if needed.]',
@@ -3889,7 +3905,16 @@ export class AgentKernel {
             messages.splice(0, messages.length, ...compacted.messages);
             sentState = null;
             this.invalidateSentPrefixState(convId);
-            const activeBeforeCmp = this.db.getActiveTranscriptAfterSeq(convId, 0, 500);
+            // Map the retained message count back onto transcript entries, counting from where
+            // the in-flight history itself started (the previous compaction's boundary, as in
+            // buildChatHistory). Archived entries are not flagged `branched`, so counting from
+            // the beginning would push the new boundary past turns that are still retained.
+            const previousCmp = this.db.getLatestActiveCompaction(convId);
+            const activeBeforeCmp = this.db.getActiveTranscriptAfterSeq(
+              convId,
+              previousCmp ? (previousCmp.compactedThroughSeq ?? previousCmp.seq) : 0,
+              500,
+            );
             const archiveEndIdx = Math.max(0, activeBeforeCmp.length - retainedCount);
             const compactedThroughSeq = activeBeforeCmp
               .slice(0, archiveEndIdx)
@@ -4708,6 +4733,7 @@ export class AgentKernel {
           this.db.updateAgentFields(approvalTargetId, {
             awaitingUserResponse: { kind: 'approval', entryId: meta.cardId },
           });
+          this.approvalExpiry.schedule(approvalTargetId, meta.cardId, meta.expiresAtMs);
           this.bus.publish(
             'transcript',
             { type: 'appended', agentId: approvalTargetId, entry: cardEntry },
@@ -5736,7 +5762,11 @@ export class AgentKernel {
   async resolveApproval(params: {
     agentId: string;
     entryId: string;
-    decision: 'allow' | 'allow-once' | 'deny' | 'always';
+    /**
+     * `expire` is the Host's own sweeper settling a card whose lifetime ran out. The RPC keeps
+     * accepting the four user decisions only.
+     */
+    decision: 'allow' | 'allow-once' | 'deny' | 'always' | 'expire';
   }): Promise<void> {
     const entry = this.db.getTranscriptEntry(params.agentId, params.entryId);
     if (!entry || entry.kind !== 'send-message') {
@@ -5759,7 +5789,7 @@ export class AgentKernel {
     const expiresAtMs = typeof box.expiresAtMs === 'number' ? box.expiresAtMs : undefined;
     const now = Date.now();
 
-    const expired = expiresAtMs !== undefined && now >= expiresAtMs;
+    const expired = params.decision === 'expire' || (expiresAtMs !== undefined && now >= expiresAtMs);
     const status = expired
       ? 'expired'
       : params.decision === 'deny'
@@ -5803,9 +5833,19 @@ export class AgentKernel {
       ...entry,
       message: updatedMsg,
     });
+    this.approvalExpiry.forget(params.agentId, params.entryId);
 
     const prevAgent = this.db.getAgentRecord(params.agentId);
-    const agent = this.db.updateAgentFields(params.agentId, { awaitingUserResponse: null });
+    // The agent stops waiting only when it was waiting for this card. Settling one card must not
+    // clear the flag while a different approval card of the same agent is still open.
+    const waitingOn = (prevAgent?.awaitingUserResponse ?? null) as { kind?: string; entryId?: string } | null;
+    const waitsOnAnotherCard =
+      waitingOn?.kind === 'approval' &&
+      typeof waitingOn.entryId === 'string' &&
+      waitingOn.entryId !== params.entryId;
+    const agent = waitsOnAnotherCard
+      ? prevAgent
+      : this.db.updateAgentFields(params.agentId, { awaitingUserResponse: null });
     this.bus.publish(
       'transcript',
       { type: 'updated', agentId: params.agentId, entry: updated },
@@ -6070,6 +6110,7 @@ export class AgentKernel {
           this.db.updateAgentFields(params.agentId, {
             awaitingUserResponse: { kind: 'approval', entryId: nextCardId },
           });
+          this.approvalExpiry.schedule(params.agentId, nextCardId, nextExpiresAtMs);
           this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: nextCardEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
           shouldResumeTurn = false;
           break;
