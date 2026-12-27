@@ -51,6 +51,7 @@ import {
   ScreenPickController,
 } from './screen-pick.js';
 import { probeWaylandGlobalShortcutsPortal } from './wayland-shortcuts.js';
+import { CuaIndicatorVisibilityController } from './cua-indicator-visibility.js';
 import {
   CUA_PLUGIN_ID,
   createElectronPlatformAdapter,
@@ -351,6 +352,7 @@ async function main(): Promise<void> {
   let spotlightShouldRestoreOnPickCancel = false;
   const screenPickOverlays = new Map<string, BrowserWindow>();
   let cuaEscRegistered = false;
+  let cuaIndicatorShowGen = 0;
   let callBarAnchor: { x: number; y: number } | null = null;
   let callBarVerticalAlign: 'top' | 'bottom' = 'top';
   let callBarDragSession: {
@@ -1283,6 +1285,47 @@ async function main(): Promise<void> {
 
   await app.whenReady();
 
+  const cuaIndicatorVisibility = new CuaIndicatorVisibilityController({
+    enabled: runtimeSettingsStore.get().cuaIndicatorEnabled !== false,
+    onShow: () => {
+      const gen = ++cuaIndicatorShowGen;
+      if (!cuaEscRegistered) {
+        try {
+          cuaEscRegistered = globalShortcut.register('Escape', () => {
+            void triggerCuaEmergencyStop();
+          });
+        } catch {
+          cuaEscRegistered = false;
+        }
+      }
+      void ensureCuaIndicatorWindow()
+        .then((win) => {
+          if (gen !== cuaIndicatorShowGen || !cuaIndicatorVisibility.isVisible()) {
+            return;
+          }
+          if (!win.isDestroyed() && !win.isVisible()) {
+            if (typeof win.showInactive === 'function') win.showInactive();
+            else win.show();
+          }
+        })
+        .catch(() => undefined);
+    },
+    onHide: () => {
+      cuaIndicatorShowGen += 1;
+      if (cuaEscRegistered) {
+        try {
+          globalShortcut.unregister('Escape');
+        } catch {
+          // ignore
+        }
+        cuaEscRegistered = false;
+      }
+      if (cuaIndicatorWindow && !cuaIndicatorWindow.isDestroyed() && cuaIndicatorWindow.isVisible()) {
+        cuaIndicatorWindow.hide();
+      }
+    },
+  });
+
   const cuaDriver = new CuaDriver({
     platform: desktopPlatform(),
     machineId: clientDeviceId,
@@ -1299,37 +1342,7 @@ async function main(): Promise<void> {
       shell,
     }),
     onStatusChange: (snap) => {
-      // Dynamically claim global Escape ONLY while CUA is actively running.
-      if (snap.running && !cuaEscRegistered) {
-        try {
-          cuaEscRegistered = globalShortcut.register('Escape', () => {
-            void triggerCuaEmergencyStop();
-          });
-        } catch {
-          cuaEscRegistered = false;
-        }
-      } else if (!snap.running && cuaEscRegistered) {
-        try {
-          globalShortcut.unregister('Escape');
-        } catch {
-          // ignore
-        }
-        cuaEscRegistered = false;
-      }
-
-      if (snap.running || snap.activeTask) {
-        void ensureCuaIndicatorWindow()
-          .then((win) => {
-            if (!win.isDestroyed() && !win.isVisible()) {
-              if (typeof win.showInactive === 'function') win.showInactive();
-              else win.show();
-            }
-          })
-          .catch(() => undefined);
-      } else if (cuaIndicatorWindow && !cuaIndicatorWindow.isDestroyed() && cuaIndicatorWindow.isVisible()) {
-        cuaIndicatorWindow.hide();
-      }
-
+      cuaIndicatorVisibility.update(snap);
       broadcastToAllRenderers(IPC.CUA_STATUS_CHANGED, snap);
       syncTrayStatus();
     },
@@ -2269,7 +2282,7 @@ async function main(): Promise<void> {
     },
     listWindowsFallback: async () => {
       try {
-        const res = await cuaDriver.executeCommand('cua_list_windows', {}, { skipPermissionCheck: true });
+        const res = await cuaDriver.executeCommand('cua_list_windows', {}, { skipPermissionCheck: true, silent: true });
         const list = Array.isArray(res.windows) ? res.windows : [];
         return list.map((w: Record<string, unknown>) => ({
           appName: String(w.appName ?? ''),
@@ -2740,7 +2753,7 @@ async function main(): Promise<void> {
         const res = await cuaDriver.executeCommand(
           'cua_screenshot',
           { format: 'jpeg', quality: 68 },
-          { skipPermissionCheck: true },
+          { skipPermissionCheck: true, silent: true },
         );
         if (typeof res.screenshotBase64 === 'string' && res.screenshotBase64.length > 0) {
           return {
@@ -2760,7 +2773,7 @@ async function main(): Promise<void> {
         const winRes = await cuaDriver.executeCommand(
           'cua_active_window',
           {},
-          { skipPermissionCheck: true },
+          { skipPermissionCheck: true, silent: true },
         );
         const w = (winRes.window ?? null) as { appName?: string; title?: string } | null;
         if (!w) return null;
@@ -2962,6 +2975,16 @@ async function main(): Promise<void> {
     IPC.APP_SET_HW_ACCEL,
     IPC_ARG_SCHEMAS[IPC.APP_SET_HW_ACCEL],
     (_event, enabled: boolean) => runtimeSettingsStore.setHardwareAccelerationEnabled(enabled),
+  );
+  secureIpc.handleValidated(
+    IPC.APP_SET_CUA_INDICATOR_ENABLED,
+    IPC_ARG_SCHEMAS[IPC.APP_SET_CUA_INDICATOR_ENABLED],
+    async (_event, enabled: boolean) => {
+      const next = await runtimeSettingsStore.setCuaIndicatorEnabled(enabled);
+      cuaIndicatorVisibility.setEnabled(next.cuaIndicatorEnabled !== false);
+      broadcastToAllRenderers(IPC.APP_RUNTIME_PREFS_CHANGED, next);
+      return next;
+    },
   );
   secureIpc.handle(IPC.APP_GET_OPEN_AT_LOGIN, () => getOpenAtLogin());
   secureIpc.handleValidated(
@@ -4402,10 +4425,10 @@ async function main(): Promise<void> {
     (_event, actionOrTool, args) => cuaDriver.executeCommand(actionOrTool, args ?? {}),
   );
   secureIpc.handleValidated(IPC.CUA_SCREENSHOT, IPC_ARG_SCHEMAS[IPC.CUA_SCREENSHOT], (_event, opts) =>
-    cuaDriver.executeCommand('cua_screenshot', opts ?? {}),
+    cuaDriver.executeCommand('cua_screenshot', opts ?? {}, { silent: true }),
   );
   secureIpc.handleValidated(IPC.CUA_UI_TREE, IPC_ARG_SCHEMAS[IPC.CUA_UI_TREE], (_event, opts) =>
-    cuaDriver.executeCommand('cua_ui_tree', opts ?? {}),
+    cuaDriver.executeCommand('cua_ui_tree', opts ?? {}, { silent: true }),
   );
   secureIpc.handle(IPC.CUA_ACTION_LOG, () => cuaDriver.getActionLog());
   secureIpc.handleValidated(IPC.CUA_EMERGENCY_STOP, IPC_ARG_SCHEMAS[IPC.CUA_EMERGENCY_STOP], (_event, reason) =>
@@ -5176,6 +5199,7 @@ async function main(): Promise<void> {
       blurIdleTimer = null;
     }
     updater.stopPeriodicChecks();
+    cuaIndicatorVisibility.dispose();
     cuaRelay.stop();
     void agyRemoteService.stop();
     void stablePluginProxy.stop();

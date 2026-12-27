@@ -1064,6 +1064,7 @@ function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
   ) {
     return 'desktop-quick-access';
   }
+  if (a.includes('cua') || a.includes('computer-control') || a.includes('native-cua')) return 'computer-control';
   if (a.includes('computer') || a.includes('remote-desktop') || a.includes('local-execution')) return 'computers';
   if (a.includes('connector') || a.includes('connected-apps') || a.includes('plugin')) return 'connectors';
   if (a.includes('review') || a.includes('permission')) return 'autoreview';

@@ -17,6 +17,8 @@ export interface PendingCuaCommand {
   args: Record<string, unknown>;
   createdAtMs: number;
   expiresAtMs: number;
+  agentId?: string;
+  conversationAgentId?: string;
 }
 
 interface InFlightCommand {
@@ -586,7 +588,13 @@ export class CuaRelay {
     action: string,
     args: Record<string, unknown> = {},
     timeoutMs = 15_000,
-    caller?: { userId?: string; role?: 'admin' | 'member'; hostApproved?: boolean },
+    caller?: {
+      userId?: string;
+      role?: 'admin' | 'member';
+      hostApproved?: boolean;
+      agentId?: string;
+      conversationAgentId?: string;
+    },
   ): Promise<CuaActionResult> {
     if (!this.isComputerControlEnabled()) {
       throw new HttpError(403, 'Computer control (CUA) is disabled');
@@ -660,6 +668,11 @@ export class CuaRelay {
     const dispatchedArgs = caller?.hostApproved
       ? { ...sanitizedArgs, approvalId: `${HOST_CUA_APPROVAL_PREFIX}${uuid()}` }
       : sanitizedArgs;
+    const agentId = typeof caller?.agentId === 'string' && caller.agentId.trim() ? caller.agentId.trim() : undefined;
+    const conversationAgentId =
+      typeof caller?.conversationAgentId === 'string' && caller.conversationAgentId.trim()
+        ? caller.conversationAgentId.trim()
+        : undefined;
     const cmd: PendingCuaCommand = {
       requestId,
       computerId: target.id,
@@ -667,6 +680,8 @@ export class CuaRelay {
       args: dispatchedArgs,
       createdAtMs: now,
       expiresAtMs: now + effectiveTimeout,
+      ...(agentId ? { agentId } : {}),
+      ...(conversationAgentId ? { conversationAgentId } : {}),
     };
 
     return await new Promise<CuaActionResult>((resolve) => {

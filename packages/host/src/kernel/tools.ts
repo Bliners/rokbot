@@ -5292,7 +5292,13 @@ export class ToolRunner {
       const computerId = typeof args.computerId === 'string' && args.computerId.trim() ? args.computerId.trim() : 'local';
       const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : 15_000;
       const userRole = this.db.getUserById(userId)?.role ?? 'member';
-      const callerMeta = { userId, role: userRole, hostApproved: opts?.hostApproved === true };
+      const callerMeta = {
+        userId,
+        role: userRole,
+        hostApproved: opts?.hostApproved === true,
+        agentId,
+        conversationAgentId: convId,
+      };
 
       // Resolve target capability to translate native v2 tools cleanly for legacy desktops.
       const resolvedTarget =

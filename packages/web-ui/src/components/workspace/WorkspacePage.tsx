@@ -66,6 +66,7 @@ export function mapDeepLinkAnchor(anchor: string): SettingsAnchor {
   ) {
     return 'desktop-quick-access';
   }
+  if (a.includes('cua') || a.includes('computer-control') || a.includes('native-cua')) return 'computer-control';
   if (a.includes('computer') || a.includes('desktop') || a.includes('execution')) return 'computers';
   if (a.includes('plugin') || a.includes('connector')) return 'connectors';
   if (a.includes('review')) return 'autoreview';

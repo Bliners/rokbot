@@ -1128,6 +1128,8 @@ export const AccountSettingsPanel: React.FC = () => {
 export const DesktopQuickAccessSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const pushToast = useUiStore((s) => s.pushToast);
+  const cuaIndicatorEnabled = useUiStore((s) => s.cuaIndicatorEnabled);
+  const setCuaIndicatorEnabled = useUiStore((s) => s.setCuaIndicatorEnabled);
   const bridge = getDesktopBridge();
   const isMac =
     bridge?.platform === 'darwin' ||
@@ -1356,36 +1358,64 @@ export const DesktopQuickAccessSettingsPanel: React.FC = () => {
         </section>
       )}
 
-      {bridge.desktopMount && (
+      {(bridge.desktopMount || bridge.cua) && (
         <section className="space-y-2" data-testid="settings-desktop-floating-section">
           <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
             {bi('桌面悬浮窗', 'Floating Windows', lang)}
           </div>
           <div className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
+            {bridge.desktopMount && (
+              <div
+                data-setting-item-id="desktop-quick-access.floating-bot"
+                className="p-4 flex items-center justify-between gap-4"
+              >
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
+                    {bi('在桌面上显示悬浮 Bot', 'Show Floating Bot on Desktop', lang)}
+                  </div>
+                  <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
+                    {bi(
+                      '在桌面角落常驻 Bot 头像，支持快捷切换对话与语音通话状态展示',
+                      'Keep a floating Bot avatar on your desktop for quick chat access and call status',
+                      lang,
+                    )}
+                  </div>
+                </div>
+                <RokBotSwitch
+                  testId="desktop-mount-toggle-switch"
+                  checked={Boolean(desktopMountState?.visible)}
+                  onChange={(checked) => {
+                    const dm = bridge.desktopMount;
+                    if (!dm) return;
+                    const task = checked ? dm.show() : dm.hide();
+                    void task.then((st) => setDesktopMountState(st)).catch(() => undefined);
+                  }}
+                />
+              </div>
+            )}
+
             <div
-              data-setting-item-id="desktop-quick-access.floating-bot"
+              data-setting-item-id="desktop-quick-access.cua-indicator"
               className="p-4 flex items-center justify-between gap-4"
             >
               <div className="min-w-0">
                 <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
-                  {bi('在桌面上显示悬浮 Bot', 'Show Floating Bot on Desktop', lang)}
+                  {bi('显示 CUA 运行状态提示', 'Show CUA running indicator', lang)}
                 </div>
                 <div className="text-[12px] text-[var(--rok-text-muted)] mt-0.5">
                   {bi(
-                    '在桌面角落常驻 Bot 头像，支持快捷切换对话与语音通话状态展示',
-                    'Keep a floating Bot avatar on your desktop for quick chat access and call status',
+                    '长耗时 CUA 任务运行期间，在屏幕底部悬浮条与当前会话胶囊右侧显示状态与急停提示；关闭后不影响 CUA 执行（仍可用 ⌘/Ctrl+Shift+. 急停）',
+                    'Show the bottom floating bar and active chat header badge during long-running CUA tasks; turning this off hides the UI only (Cmd/Ctrl+Shift+. emergency stop stays available)',
                     lang,
                   )}
                 </div>
               </div>
               <RokBotSwitch
-                testId="desktop-mount-toggle-switch"
-                checked={Boolean(desktopMountState?.visible)}
+                testId="cua-indicator-toggle-switch"
+                checked={cuaIndicatorEnabled}
                 onChange={(checked) => {
-                  const dm = bridge.desktopMount;
-                  if (!dm) return;
-                  const task = checked ? dm.show() : dm.hide();
-                  void task.then((st) => setDesktopMountState(st)).catch(() => undefined);
+                  setCuaIndicatorEnabled(checked);
+                  void bridge.app?.setCuaIndicatorEnabled?.(checked).catch(() => undefined);
                 }}
               />
             </div>
