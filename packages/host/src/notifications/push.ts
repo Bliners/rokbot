@@ -1,6 +1,6 @@
 import { createSign } from 'node:crypto';
 import type { FetchLike } from '../kernel/providers/types.js';
-import type { HostDatabase } from '../storage/db.js';
+import type { DeviceRow, HostDatabase } from '../storage/db.js';
 import { validateWebhookTargetUrl } from '../kernel/kernel.js';
 import { assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import {
@@ -329,27 +329,32 @@ export class PushDispatcher {
     }
   }
 
-  async dispatchToUserDevices(userId: string, msg: PushPayload): Promise<PushDispatchResult[]> {
+  async dispatchToUserDevices(
+    userId: string,
+    msg: PushPayload | ((device: DeviceRow) => PushPayload),
+  ): Promise<PushDispatchResult[]> {
     const devices = this.db.listDevices(userId).filter((dev) => {
       if (dev.revokedAtMs != null || !dev.pushCapable) return false;
       const prov = String(dev.pushConfig?.provider ?? 'none');
       return prov !== 'none' && prov !== 'sse';
     });
     if (devices.length === 0) return [];
-    let resolvedMsg = msg;
-    if (msg.sound === undefined || msg.playSound === undefined) {
-      const stored =
-        typeof this.db.getJsonScope === 'function'
-          ? this.db.getJsonScope<Record<string, unknown>>(`notif_settings:${userId}`, {})
-          : {};
-      resolvedMsg = {
-        ...msg,
-        sound: msg.sound ?? (typeof stored.sound === 'string' ? stored.sound : undefined),
-        playSound: msg.playSound ?? (typeof stored.playSound === 'boolean' ? stored.playSound : undefined),
-      };
-    }
+    const stored =
+      typeof this.db.getJsonScope === 'function'
+        ? this.db.getJsonScope<Record<string, unknown>>(`notif_settings:${userId}`, {})
+        : {};
+    const defaultSound = typeof stored.sound === 'string' ? stored.sound : undefined;
+    const defaultPlaySound = typeof stored.playSound === 'boolean' ? stored.playSound : undefined;
     const settled = await Promise.allSettled(
-      devices.map((dev) => this.dispatchToDeviceConfig(dev.pushConfig as Record<string, unknown>, resolvedMsg)),
+      devices.map((dev) => {
+        const rawMsg = typeof msg === 'function' ? msg(dev) : msg;
+        const resolvedMsg: PushPayload = {
+          ...rawMsg,
+          sound: rawMsg.sound ?? defaultSound,
+          playSound: rawMsg.playSound ?? defaultPlaySound,
+        };
+        return this.dispatchToDeviceConfig(dev.pushConfig as Record<string, unknown>, resolvedMsg);
+      }),
     );
     return settled.map((res, idx) =>
       res.status === 'fulfilled'

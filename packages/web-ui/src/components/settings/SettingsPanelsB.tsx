@@ -2959,6 +2959,9 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const [webUpdateAvailable, setWebUpdateAvailable] = useState<{
     version: string;
     notes?: string;
+    notesZh?: string;
+    notesEn?: string;
+    notesByLocale?: Record<string, string>;
     downloadUrl?: string;
   } | null>(() =>
     !bridge &&
@@ -2967,6 +2970,9 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
       ? {
           version: appUpdateNotice.versionName,
           notes: appUpdateNotice.releaseNotes,
+          notesZh: appUpdateNotice.releaseNotesZh,
+          notesEn: appUpdateNotice.releaseNotesEn,
+          notesByLocale: appUpdateNotice.releaseNotesByLocale,
           downloadUrl: appUpdateNotice.downloadUrl,
         }
       : null,
@@ -3162,6 +3168,9 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
       setWebUpdateAvailable({
         version: appUpdateNotice.versionName,
         notes: appUpdateNotice.releaseNotes,
+        notesZh: appUpdateNotice.releaseNotesZh,
+        notesEn: appUpdateNotice.releaseNotesEn,
+        notesByLocale: appUpdateNotice.releaseNotesByLocale,
         downloadUrl: appUpdateNotice.downloadUrl,
       });
     }
@@ -3226,7 +3235,7 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
   const pushHostUpdateAlert = async () => {
     setHostCfgNotifying(true);
     try {
-      const res = await api.notifyUpdates({ platform: 'all', force: true });
+      const res = await api.notifyUpdates({ platform: 'all', force: true, locale: lang });
       setHostStatus(res.status);
       pushToast(
         bi(
@@ -3269,17 +3278,33 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
           : typeof manifest?.notes === 'string'
             ? manifest.notes
             : undefined;
+      const notesZh =
+        typeof manifest?.releaseNotesZh === 'string' && manifest.releaseNotesZh.trim()
+          ? manifest.releaseNotesZh.trim()
+          : undefined;
+      const notesEn =
+        typeof manifest?.releaseNotesEn === 'string' && manifest.releaseNotesEn.trim()
+          ? manifest.releaseNotesEn.trim()
+          : undefined;
+      const rawByLocale = manifest?.releaseNotesByLocale;
+      const notesByLocale =
+        rawByLocale && typeof rawByLocale === 'object' && !Array.isArray(rawByLocale)
+          ? (rawByLocale as Record<string, string>)
+          : undefined;
       const downloadUrl =
         typeof manifest?.downloadUrl === 'string'
           ? manifest.downloadUrl
           : typeof manifest?.url === 'string'
             ? manifest.url
             : undefined;
-      setWebUpdateAvailable({ version: remoteVerRaw, notes, downloadUrl });
+      setWebUpdateAvailable({ version: remoteVerRaw, notes, notesZh, notesEn, notesByLocale, downloadUrl });
       setAppUpdateNotice({
         platform: 'web',
         versionName: remoteVerRaw,
         releaseNotes: notes,
+        ...(notesZh ? { releaseNotesZh: notesZh } : {}),
+        ...(notesEn ? { releaseNotesEn: notesEn } : {}),
+        ...(notesByLocale ? { releaseNotesByLocale: notesByLocale } : {}),
         downloadUrl,
         source: 'auto-check',
       });
@@ -3712,6 +3737,27 @@ export const UpdatesAboutSettingsPanel: React.FC = () => {
               ? updateState?.notes
               : !bridge && webUpdateAvailable
                 ? webUpdateAvailable.notes
+                : null
+          }
+          latestRemoteNotesZh={
+            hasNewerDesktopUpdate
+              ? updateState?.notesZh
+              : !bridge && webUpdateAvailable
+                ? webUpdateAvailable.notesZh
+                : null
+          }
+          latestRemoteNotesEn={
+            hasNewerDesktopUpdate
+              ? updateState?.notesEn
+              : !bridge && webUpdateAvailable
+                ? webUpdateAvailable.notesEn
+                : null
+          }
+          latestRemoteNotesByLocale={
+            hasNewerDesktopUpdate
+              ? updateState?.notesByLocale
+              : !bridge && webUpdateAvailable
+                ? webUpdateAvailable.notesByLocale
                 : null
           }
         />

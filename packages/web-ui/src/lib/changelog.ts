@@ -13,6 +13,7 @@ export interface ChangelogRelease {
   date: string;
   highlightsZh: string[];
   highlightsEn: string[];
+  highlightsByLocale?: Record<string, string[]>;
   items?: TaggedHighlight[];
 }
 
@@ -736,28 +737,80 @@ export async function fetchRemoteChangelogRelease(
     if (!res.ok) return null;
     const data = (await res.json()) as {
       updatedAt?: string;
-      win?: { versionName?: string; version?: string; releaseNotes?: string; notes?: string; publishedAt?: string };
-      mac?: { versionName?: string; version?: string; releaseNotes?: string; notes?: string; publishedAt?: string };
-      linux?: { versionName?: string; version?: string; releaseNotes?: string; notes?: string; publishedAt?: string };
-      web?: { versionName?: string; version?: string; releaseNotes?: string; notes?: string; publishedAt?: string };
+      win?: {
+        versionName?: string;
+        version?: string;
+        releaseNotes?: string;
+        notes?: string;
+        releaseNotesZh?: string;
+        releaseNotesEn?: string;
+        releaseNotesByLocale?: Record<string, string>;
+        publishedAt?: string;
+      };
+      mac?: {
+        versionName?: string;
+        version?: string;
+        releaseNotes?: string;
+        notes?: string;
+        releaseNotesZh?: string;
+        releaseNotesEn?: string;
+        releaseNotesByLocale?: Record<string, string>;
+        publishedAt?: string;
+      };
+      linux?: {
+        versionName?: string;
+        version?: string;
+        releaseNotes?: string;
+        notes?: string;
+        releaseNotesZh?: string;
+        releaseNotesEn?: string;
+        releaseNotesByLocale?: Record<string, string>;
+        publishedAt?: string;
+      };
+      web?: {
+        versionName?: string;
+        version?: string;
+        releaseNotes?: string;
+        notes?: string;
+        releaseNotesZh?: string;
+        releaseNotesEn?: string;
+        releaseNotesByLocale?: Record<string, string>;
+        publishedAt?: string;
+      };
     };
     const pick = platform
       ? data?.[platform]
-      : data?.win?.releaseNotes || data?.win?.notes
+      : data?.win?.releaseNotes || data?.win?.notes || data?.win?.releaseNotesZh || data?.win?.releaseNotesEn
         ? data.win
         : data?.mac;
     const versionRaw = pick?.versionName || pick?.version;
-    const notesRaw = pick?.releaseNotes || pick?.notes;
-    if (!versionRaw || !notesRaw) return null;
-    const bullets = filterBulletsForPlatform(splitNotesToBullets(notesRaw), platform);
-    if (bullets.length === 0) return null;
+    const byLocaleRaw =
+      pick?.releaseNotesByLocale && typeof pick.releaseNotesByLocale === 'object' && !Array.isArray(pick.releaseNotesByLocale)
+        ? pick.releaseNotesByLocale
+        : undefined;
+    const notesRaw = pick?.releaseNotes || pick?.notes || '';
+    const zhRaw = pick?.releaseNotesZh || byLocaleRaw?.['zh-CN'] || byLocaleRaw?.zh || notesRaw;
+    const enRaw = pick?.releaseNotesEn || byLocaleRaw?.en || notesRaw;
+    if (!versionRaw || (!zhRaw && !enRaw && !notesRaw)) return null;
+    const zhBullets = filterBulletsForPlatform(splitNotesToBullets(zhRaw || enRaw), platform);
+    const enBullets = filterBulletsForPlatform(splitNotesToBullets(enRaw || zhRaw), platform);
+    if (zhBullets.length === 0 && enBullets.length === 0) return null;
+    const highlightsByLocale: Record<string, string[]> = {};
+    if (byLocaleRaw) {
+      for (const [loc, text] of Object.entries(byLocaleRaw)) {
+        if (typeof text !== 'string' || !text.trim()) continue;
+        const b = filterBulletsForPlatform(splitNotesToBullets(text), platform);
+        if (b.length > 0) highlightsByLocale[loc] = b;
+      }
+    }
     const dateRaw = pick?.publishedAt || data?.updatedAt || '';
     const dateMatch = /^\d{4}-\d{2}-\d{2}/.exec(dateRaw);
     return {
       version: normalizeVersion(versionRaw),
       date: dateMatch ? dateMatch[0] : '',
-      highlightsZh: bullets,
-      highlightsEn: bullets,
+      highlightsZh: zhBullets.length > 0 ? zhBullets : enBullets,
+      highlightsEn: enBullets.length > 0 ? enBullets : zhBullets,
+      ...(Object.keys(highlightsByLocale).length > 0 ? { highlightsByLocale } : {}),
     };
   } catch {
     return null;

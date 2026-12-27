@@ -475,6 +475,7 @@ export function resetWorkspaceForAccountSwitch(opts?: {
 }
 
 let inFlightModelSummary: Promise<ModelSummaryResponse | null> | null = null;
+let lastSyncedHostLocaleKey: string | null = null;
 
 export const useSessionStore = create<SessionState>((set, get) => {
   const initialAppearance = readStoredAppearance();
@@ -628,6 +629,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     switchAccount: async (id) => {
       const wasSyncing = isRealtimeSyncActive();
       const account = await api.transport.switchAccount(id);
+      lastSyncedHostLocaleKey = null;
       const accounts = dedupeAccountsByHostAndUser(await api.transport.listAccounts(), account.id);
       const hostId = computeHostId(account.gatewayUrl, account.deviceId);
       const cache = new HostLocalCache(hostId);
@@ -845,6 +847,14 @@ export const useSessionStore = create<SessionState>((set, get) => {
         };
       });
       const latest = get();
+      if (settingsRes.status === 'fulfilled' && latest.authenticated) {
+        const currentLang = latest.lang;
+        const syncKey = `${latest.hostId ?? ''}:${currentLang}`;
+        if (settingsRes.value?.osLocale !== currentLang && lastSyncedHostLocaleKey !== syncKey) {
+          lastSyncedHostLocaleKey = syncKey;
+          void api.setHostSettings({ osLocale: currentLang }).catch(() => undefined);
+        }
+      }
       if (latest.cache) {
         const curAgents = useRosterStore.getState().agents;
         if (curAgents.length > 0) {
@@ -977,6 +987,10 @@ export const useSessionStore = create<SessionState>((set, get) => {
       applyDocumentLocale(nextLang);
       set({ localeMode, lang: nextLang });
       void getDesktopBridge()?.app?.setLanguage?.(nextLang);
+      if (get().authenticated) {
+        lastSyncedHostLocaleKey = `${get().hostId ?? ''}:${nextLang}`;
+        void api.setHostSettings({ osLocale: nextLang }).catch(() => undefined);
+      }
       void loadLocalePack(nextLang).then((loaded) => {
         if (loaded) {
           set((s) => ({ localePackVersion: s.localePackVersion + 1 }));

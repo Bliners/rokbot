@@ -8,7 +8,7 @@ import { isBlockedIpv4, isBlockedIpv6, isForbiddenHostname } from './link-previe
 import { hashPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthService } from '../auth/service.js';
 import os from 'node:os';
-import { SUPPORTED_LOCALES, normalizeLocaleCode, isSupportedLocale } from '@rokbot/protocol';
+import { SUPPORTED_LOCALES, normalizeLocaleCode, isSupportedLocale, parseAcceptLanguageHeader } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
 import {
   InstaboxClient,
@@ -6453,7 +6453,15 @@ export async function handleAdminApi(
     if (!deps.updates) throw new HttpError(503, 'updates service unavailable');
     const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
     const platform = typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : 'all';
-    const result = await deps.updates.broadcastUpdateNotification(platform, undefined, { force: body.force !== false });
+    const rawAccept = req.headers['accept-language'];
+    const fallbackLocale =
+      typeof body.locale === 'string' && body.locale.trim()
+        ? body.locale.trim()
+        : parseAcceptLanguageHeader(Array.isArray(rawAccept) ? rawAccept.join(',') : rawAccept);
+    const result = await deps.updates.broadcastUpdateNotification(platform, undefined, {
+      force: body.force !== false,
+      fallbackLocale,
+    });
     sendJson(res, 200, { ok: true, ...result, status: deps.updates.getStatus() });
     return true;
   }

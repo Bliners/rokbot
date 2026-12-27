@@ -7,6 +7,7 @@ import {
   EffortLevelSchema,
   isEntryDeletable,
   NOTIFICATION_SOUND_IDS,
+  parseAcceptLanguageHeader,
   RouteFallbackSchema,
   type EffortLevel,
   type ModelRoute,
@@ -2565,6 +2566,7 @@ export async function handleLocalRoute(
       kind: dev?.clientKind ?? 'web',
       pushCapable: dev?.pushCapable ?? false,
       push: dev?.pushConfig ?? { provider: 'none' },
+      locale: dev ? (deps.db.getDeviceLocale(dev.id) ?? null) : null,
     });
     return true;
   }
@@ -2577,6 +2579,9 @@ export async function handleLocalRoute(
     if (provider !== 'none') {
       const hasTarget = Boolean(push.barkUrl || push.fcmToken || push.ntfyUrl || push.endpoint || push.webhookUrl || push.deviceToken);
       if (!hasTarget) throw badRequest(`push provider ${provider} requires a token or URL`);
+    }
+    if (typeof body.locale === 'string' && body.locale.trim().length > 0 && body.locale.trim().length <= 32) {
+      deps.db.setDeviceLocale(auth.device.id, body.locale.trim());
     }
     deps.db.db
       .prepare(
@@ -2598,6 +2603,7 @@ export async function handleLocalRoute(
       kind: updated.clientKind,
       pushCapable: updated.pushCapable,
       push: updated.pushConfig,
+      locale: deps.db.getDeviceLocale(updated.id) ?? null,
     });
     return true;
   }
@@ -3312,7 +3318,12 @@ export async function handleLocalRoute(
     const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
     const platform = typeof body.platform === 'string' && body.platform.trim() ? body.platform.trim() : 'all';
     const force = body.force !== false;
-    const result = await deps.updates.broadcastUpdateNotification(platform, undefined, { force });
+    const rawAccept = req.headers['accept-language'];
+    const fallbackLocale =
+      typeof body.locale === 'string' && body.locale.trim()
+        ? body.locale.trim()
+        : parseAcceptLanguageHeader(Array.isArray(rawAccept) ? rawAccept.join(',') : rawAccept);
+    const result = await deps.updates.broadcastUpdateNotification(platform, undefined, { force, fallbackLocale });
     sendJson(res, 200, { ok: true, ...result, status: deps.updates.getStatus() });
     return true;
   }

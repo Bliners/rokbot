@@ -180,6 +180,9 @@ export interface DesktopUpdateInfo {
   currentVersion: string;
   latestVersion?: string;
   notes?: string;
+  notesZh?: string;
+  notesEn?: string;
+  notesByLocale?: Record<string, string>;
   downloadUrl?: string;
   track?: DesktopUpdateTrack;
   status?: DesktopUpdateStatus;

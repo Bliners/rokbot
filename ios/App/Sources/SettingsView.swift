@@ -5996,7 +5996,7 @@ private struct UpdatesSettingsView: View {
                             L10n.t("最新版本", "Latest version"),
                             value: "\(m.versionName)\(m.versionCode.map { " (\($0))" } ?? "")"
                         )
-                        if let notes = m.releaseNotes, !notes.isEmpty {
+                        if let notes = m.localizedReleaseNotes(localeCode: session.effectiveLocaleCode), !notes.isEmpty {
                             Text(notes)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -6268,7 +6268,7 @@ private struct UpdatesSettingsView: View {
         isPushing = true
         defer { isPushing = false }
         do {
-            _ = try await session.http.notifyUpdates(platform: "all", force: true)
+            _ = try await session.http.notifyUpdates(platform: "all", force: true, locale: session.effectiveLocaleCode)
             session.showToast(L10n.t("已推送更新通知", "Update alert pushed"))
         } catch {
             session.showToast(error.localizedDescription)

@@ -2564,6 +2564,7 @@ public actor RokBotHTTPClient {
     public func registerPushDevice(deviceToken: String, topic: String, sandbox: Bool) async throws -> JSONValue {
         let body: JSONValue = .object([
             "pushCapable": .bool(true),
+            "locale": .string(L10n.effectiveLocaleCode),
             "push": .object([
                 "provider": .string("apns"),
                 "deviceToken": .string(deviceToken),
@@ -3044,11 +3045,15 @@ public actor RokBotHTTPClient {
         return try await sendJSON("POST", path: "/local/updates/sync", body: .object(body), timeout: 30)
     }
 
-    public func notifyUpdates(platform: String = "all", force: Bool = true) async throws -> JSONValue {
+    public func notifyUpdates(platform: String = "all", force: Bool = true, locale: String? = nil) async throws -> JSONValue {
+        var payload: [String: JSONValue] = ["platform": .string(platform), "force": .bool(force)]
+        if let locale, !locale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["locale"] = .string(locale.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         return try await sendJSON(
             "POST",
             path: "/local/updates/notify",
-            body: .object(["platform": .string(platform), "force": .bool(force)]),
+            body: .object(payload),
             timeout: 20
         )
     }
@@ -3086,12 +3091,28 @@ public struct RemoteComponentUpdateInfo: Sendable, Equatable {
     public var latestVersion: String?
     public var updateAvailable: Bool
     public var releaseNotes: String?
+    public var releaseNotesZh: String?
+    public var releaseNotesEn: String?
+    public var releaseNotesByLocale: [String: String]?
 
     public init(json: JSONValue) {
         self.currentVersion = json["currentVersion"]?.text ?? "-"
         self.latestVersion = json["latestVersion"]?.text
         self.updateAvailable = json["updateAvailable"]?.bool ?? false
         self.releaseNotes = json["releaseNotes"]?.text
+        self.releaseNotesZh = json["releaseNotesZh"]?.text
+        self.releaseNotesEn = json["releaseNotesEn"]?.text
+        self.releaseNotesByLocale = AppUpdateManifest.parseNotesByLocale(json["releaseNotesByLocale"])
+    }
+
+    public func localizedReleaseNotes(localeCode: String = L10n.effectiveLocaleCode) -> String? {
+        AppUpdateManifest.resolveLocalizedReleaseNotes(
+            localeCode: localeCode,
+            releaseNotes: releaseNotes,
+            releaseNotesZh: releaseNotesZh,
+            releaseNotesEn: releaseNotesEn,
+            releaseNotesByLocale: releaseNotesByLocale
+        )
     }
 }
 
@@ -3172,6 +3193,9 @@ public struct AppUpdateManifest: Sendable, Equatable {
     public var otaManifestUrl: String?
     public var itmsServicesUrl: String?
     public var releaseNotes: String?
+    public var releaseNotesZh: String?
+    public var releaseNotesEn: String?
+    public var releaseNotesByLocale: [String: String]?
     public var publishedAt: String?
     public var deltas: [AppUpdateDelta]
 
@@ -3189,6 +3213,9 @@ public struct AppUpdateManifest: Sendable, Equatable {
         otaManifestUrl: String? = nil,
         itmsServicesUrl: String? = nil,
         releaseNotes: String? = nil,
+        releaseNotesZh: String? = nil,
+        releaseNotesEn: String? = nil,
+        releaseNotesByLocale: [String: String]? = nil,
         publishedAt: String? = nil,
         deltas: [AppUpdateDelta] = []
     ) {
@@ -3205,6 +3232,9 @@ public struct AppUpdateManifest: Sendable, Equatable {
         self.otaManifestUrl = otaManifestUrl
         self.itmsServicesUrl = itmsServicesUrl
         self.releaseNotes = releaseNotes
+        self.releaseNotesZh = releaseNotesZh
+        self.releaseNotesEn = releaseNotesEn
+        self.releaseNotesByLocale = releaseNotesByLocale
         self.publishedAt = publishedAt
         self.deltas = deltas
     }
@@ -3226,8 +3256,82 @@ public struct AppUpdateManifest: Sendable, Equatable {
         self.otaManifestUrl = json["otaManifestUrl"]?.text
         self.itmsServicesUrl = json["itmsServicesUrl"]?.text
         self.releaseNotes = json["releaseNotes"]?.text ?? json["notes"]?.text
+        self.releaseNotesZh = json["releaseNotesZh"]?.text
+        self.releaseNotesEn = json["releaseNotesEn"]?.text
+        self.releaseNotesByLocale = Self.parseNotesByLocale(json["releaseNotesByLocale"])
         self.publishedAt = json["publishedAt"]?.text ?? json["pubDate"]?.text
         self.deltas = (json["deltas"]?.array ?? []).compactMap(AppUpdateDelta.init(json:))
+    }
+
+    public func localizedReleaseNotes(localeCode: String = L10n.effectiveLocaleCode) -> String? {
+        Self.resolveLocalizedReleaseNotes(
+            localeCode: localeCode,
+            releaseNotes: releaseNotes,
+            releaseNotesZh: releaseNotesZh,
+            releaseNotesEn: releaseNotesEn,
+            releaseNotesByLocale: releaseNotesByLocale
+        )
+    }
+
+    static func parseNotesByLocale(_ value: JSONValue?) -> [String: String]? {
+        guard let obj = value?.object else { return nil }
+        var out: [String: String] = [:]
+        for (k, v) in obj {
+            let key = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, key.count <= 32,
+                  let text = v.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { continue }
+            out[key] = text
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    public static func resolveLocalizedReleaseNotes(
+        localeCode: String,
+        releaseNotes: String?,
+        releaseNotesZh: String?,
+        releaseNotesEn: String?,
+        releaseNotesByLocale: [String: String]?
+    ) -> String? {
+        let norm = AppLanguage.fromCode(localeCode)
+        let normCode = (norm == .system ? "en" : norm.rawValue).lowercased()
+        let primary = String(normCode.split(separator: "-", maxSplits: 1).first ?? "")
+        let isZh = primary == "zh"
+
+        var mapZh: String?
+        var mapEn: String?
+        if let map = releaseNotesByLocale, !map.isEmpty {
+            var exactHit: String?
+            var primaryHit: String?
+            for (k, v) in map {
+                let val = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !val.isEmpty else { continue }
+                let nk = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "_", with: "-")
+                    .lowercased()
+                if nk == normCode { exactHit = val }
+                if nk == primary { primaryHit = val }
+                if nk == "zh-cn" || (nk == "zh" && mapZh == nil) { mapZh = val }
+                if nk == "en" && mapEn == nil { mapEn = val }
+            }
+            if let exactHit { return exactHit }
+            if let primaryHit { return primaryHit }
+        }
+
+        func cleanNonEmpty(_ value: String?) -> String? {
+            guard let t = value?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else {
+                return nil
+            }
+            return t
+        }
+        let zh = cleanNonEmpty(releaseNotesZh) ?? mapZh
+        let en = cleanNonEmpty(releaseNotesEn) ?? mapEn
+        let base = cleanNonEmpty(releaseNotes)
+
+        if isZh {
+            return zh ?? base ?? en
+        }
+        return en ?? base ?? zh
     }
 
     public static func compareSemver(_ a: String, _ b: String) -> Int {

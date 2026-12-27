@@ -383,6 +383,8 @@ class ChatRepository(
     @Volatile
     private var currentHostId: String = "default"
     private val sessionEpoch = AtomicLong(0L)
+    @Volatile
+    private var lastSyncedHostLocaleKey: String? = null
     private data class CachedSuggestions(
         val key: String,
         val agentId: String,
@@ -774,6 +776,16 @@ class ChatRepository(
             Localize.clearObservedLanguage()
         }
         _homeState.update { it.copy(language = normalized) }
+        if (Storage.isPaired(context)) {
+            val effective = Localize.getEffectiveLocaleCode(context)
+            lastSyncedHostLocaleKey = "$currentHostId:$effective"
+            PushManager.getInstance(context).syncDeviceAsync(AppContextHolder.isForeground(), false)
+            scope.launch {
+                runCatching {
+                    api.setHostSettings(buildJsonObject { put("osLocale", effective) })
+                }
+            }
+        }
     }
 
     fun setAvatarStyle(styleId: String) {
@@ -1112,6 +1124,17 @@ class ChatRepository(
                 val route = healthDeferred.await()?.second
 
                 if (expectedEpoch != sessionEpoch.get()) return@coroutineScope
+
+                val effectiveLocale = Localize.getEffectiveLocaleCode(context)
+                val localeSyncKey = "$currentHostId:$effectiveLocale"
+                if (settings.osLocale != effectiveLocale && lastSyncedHostLocaleKey != localeSyncKey) {
+                    lastSyncedHostLocaleKey = localeSyncKey
+                    scope.launch {
+                        runCatching {
+                            api.setHostSettings(buildJsonObject { put("osLocale", effectiveLocale) })
+                        }
+                    }
+                }
 
                 val localMainRaw = localMainAgentRaw(currentHostId)
                 val settingsMainId = settings.mainAgentId?.takeIf { it.isNotBlank() }
@@ -4580,6 +4603,8 @@ class ChatRepository(
                                 ev.versionCode?.let { put("versionCode", it) }
                                 ev.downloadUrl?.let { put("downloadUrl", it) }
                                 ev.releaseNotes?.let { put("releaseNotes", it) }
+                                ev.releaseNotesZh?.let { put("releaseNotesZh", it) }
+                                ev.releaseNotesEn?.let { put("releaseNotesEn", it) }
                                 put("deepLink", "rokbot://settings/updates")
                             }
                             runCatching { AppUpdater.onUpdatePushReceived(context, pushObj) }

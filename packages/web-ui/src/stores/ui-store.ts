@@ -125,6 +125,9 @@ export interface AppUpdateNotice {
   versionName: string;
   versionCode?: number;
   releaseNotes?: string;
+  releaseNotesZh?: string;
+  releaseNotesEn?: string;
+  releaseNotesByLocale?: Record<string, string>;
   downloadUrl?: string;
   deltaCount?: number;
   dismissed?: boolean;

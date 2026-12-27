@@ -482,6 +482,7 @@ public final class AppSessionViewModel {
     private var offlineGraceTask: Task<Void, Never>?
     private var snapshotSaveTask: Task<Void, Never>?
     private var foregroundRetryTask: Task<Void, Never>?
+    private var lastSyncedHostLocaleKey: String?
     private var backgroundedAt: Date?
     private var pendingLastEventIds: [String: (hostId: String, id: String)] = [:]
     private var lastEventIdFlushTask: Task<Void, Never>?
@@ -567,6 +568,11 @@ public final class AppSessionViewModel {
         language = newLanguage
         L10n.language = newLanguage
         Task { try? await store.saveLanguage(newLanguage) }
+        if isPaired {
+            let effective = L10n.effectiveLocaleCode(for: newLanguage)
+            lastSyncedHostLocaleKey = "\(hostProfile?.hostId ?? ""):\(effective)"
+            Task { _ = try? await http.setHostSettings(["osLocale": .string(effective)]) }
+        }
     }
 
     public func setGlobalAvatarStyle(_ style: BotAvatarStyle) {
@@ -894,6 +900,7 @@ public final class AppSessionViewModel {
         try? await store.saveHostProfile(nil)
         await http.configure(baseURL: nil, token: nil)
         hostProfile = nil
+        lastSyncedHostLocaleKey = nil
         isPaired = false
         activeChatAgentId = nil
         isSettingsPresented = false
@@ -1133,6 +1140,12 @@ public final class AppSessionViewModel {
                 }
                 let interimMainId = settings.raw["mainAgentId"]?.text
                 await home.applyFreshData(agents: agents, settings: settings, mainAgentId: interimMainId)
+                let effective = self.effectiveLocaleCode
+                let syncKey = "\(self.hostProfile?.hostId ?? ""):\(effective)"
+                if settings.raw["osLocale"]?.text != effective, self.lastSyncedHostLocaleKey != syncKey {
+                    self.lastSyncedHostLocaleKey = syncKey
+                    Task { _ = try? await self.http.setHostSettings(["osLocale": .string(effective)]) }
+                }
             } else {
                 await home.applyFreshData(agents: agents, settings: home.settings, mainAgentId: home.mainAgentId)
             }

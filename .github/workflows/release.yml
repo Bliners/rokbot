@@ -747,22 +747,30 @@ jobs:
 
           if [ -n "$NOTES" ]; then
             printf '%s\n' "$NOTES" > cf-release-notes.md
+            ARGS+=(--notes-file cf-release-notes.md)
           else
             DESKTOP_VER="$DESKTOP_VER" TAG="$TAG" node -e '
               const fs = require("fs");
               const src = fs.readFileSync("packages/web-ui/src/lib/changelog.ts", "utf8");
               const ver = process.env.DESKTOP_VER;
-              const re = new RegExp(`version:\\s*[\x27"]${ver.replace(/\./g, "\\.")}[\x27"][\\s\\S]*?highlightsEn:\\s*\\[([\\s\\S]*?)\\]`);
-              const m = re.exec(src);
-              let text = "";
-              if (m) {
+              const verRe = ver.replace(/\./g, "\\.");
+              const extract = (field) => {
+                const re = new RegExp(`version:\\s*[\x27"]${verRe}[\x27"][\\s\\S]*?${field}:\\s*\\[([\\s\\S]*?)\\]`);
+                const m = re.exec(src);
+                if (!m) return "";
                 const lines = [...m[1].matchAll(/[\x27"]((?:\\.|[^\x27"\\])*)[\x27"]/g)].map((x) => x[1].replace(/\\\x27/g, "\x27").replace(/\\"/g, "\""));
-                text = lines.join(" ").trim();
-              }
-              fs.writeFileSync("cf-release-notes.md", text || `RokBot ${process.env.TAG}`);
-            ' || printf 'RokBot %s\n' "$TAG" > cf-release-notes.md
+                return lines.join(" ").trim();
+              };
+              const enText = extract("highlightsEn") || `RokBot ${process.env.TAG}`;
+              const zhText = extract("highlightsZh");
+              fs.writeFileSync("cf-release-notes.en.md", enText);
+              if (zhText) fs.writeFileSync("cf-release-notes.zh.md", zhText);
+            ' || printf 'RokBot %s\n' "$TAG" > cf-release-notes.en.md
+            ARGS+=(--notes-file cf-release-notes.en.md --notes-en-file cf-release-notes.en.md)
+            if [ -s cf-release-notes.zh.md ]; then
+              ARGS+=(--notes-zh-file cf-release-notes.zh.md)
+            fi
           fi
-          ARGS+=(--notes-file cf-release-notes.md)
 
           if [ "${#ARGS[@]}" -le 2 ]; then
             echo "No R2-eligible binaries found; skipping."

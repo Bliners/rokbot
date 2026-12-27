@@ -2201,7 +2201,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         t('确认向「', 'Send update notification to platform "') + esc(platform) + t('」所有在线客户端广播升级提示？', '"?'),
         async function () {
           try {
-            var r = await api('/updates/notify', { method: 'POST', body: JSON.stringify({ platform: platform, force: true }) });
+            var r = await api('/updates/notify', { method: 'POST', body: JSON.stringify({ platform: platform, force: true, locale: normalizeLang(state.lang) }) });
             toast(t('更新通知已广播', 'Update notification broadcasted') + (typeof r.notifiedCount === 'number' ? (' (' + r.notifiedCount + ')') : ''), 'success');
             await loadUpdates();
             renderPartial();

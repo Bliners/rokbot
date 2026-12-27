@@ -34,6 +34,9 @@ export interface PlatformManifestStatus {
   versionCode: number | null;
   downloadUrl: string | null;
   releaseNotes: string | null;
+  releaseNotesZh?: string | null;
+  releaseNotesEn?: string | null;
+  releaseNotesByLocale?: Record<string, string> | null;
   deltaCount: number;
   size: number | null;
   publishedAt: string | null;
@@ -4167,7 +4170,7 @@ export class RokBotApi {
     return r.data;
   }
 
-  async notifyUpdates(opts: { platform?: string; force?: boolean } = {}): Promise<{
+  async notifyUpdates(opts: { platform?: string; force?: boolean; locale?: string } = {}): Promise<{
     ok: boolean;
     deliveredUsers: number;
     platforms: string[];
@@ -4195,6 +4198,9 @@ export class RokBotApi {
       latestVersion: string | null;
       updateAvailable: boolean;
       releaseNotes: string | null;
+      releaseNotesZh?: string | null;
+      releaseNotesEn?: string | null;
+      releaseNotesByLocale?: Record<string, string> | null;
       downloadUrl: string | null;
       publishedAt: string | null;
     };
@@ -4203,6 +4209,9 @@ export class RokBotApi {
       latestVersion: string | null;
       updateAvailable: boolean;
       releaseNotes: string | null;
+      releaseNotesZh?: string | null;
+      releaseNotesEn?: string | null;
+      releaseNotesByLocale?: Record<string, string> | null;
       downloadUrl: string | null;
       publishedAt: string | null;
     };

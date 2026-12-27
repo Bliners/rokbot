@@ -618,6 +618,7 @@ data class HostSettings(
     val playNotificationSound: Boolean = true,
     @Serializable(with = LenientBooleanSerializer::class)
     val streamingReplies: Boolean = false,
+    val osLocale: String? = null,
     val mainAgentId: String? = null
 )
 
