@@ -34,4 +34,4 @@ Default ports:
 - GitHub Releases (full installers + SHA256SUMS.txt): https://github.com/hongfaqiu/rokbot/releases/latest
 - iOS TestFlight Public Beta (Open): https://testflight.apple.com/join/fkxkCeAz
 - Cloudflare R2 CDN (latest builds + RBDELTA1 incremental patches): https://updates.rokbot.cosfoc.com/
-- Current live versions: Desktop/Web `v0.1.31`, Host `v0.1.24`, Android `v0.1.67`, iOS `v0.1.54`.
+- Current live versions: Desktop/Web `v0.2.1`, Host `v0.2.1`, Android `v0.2.1`, iOS `v0.2.0`.
