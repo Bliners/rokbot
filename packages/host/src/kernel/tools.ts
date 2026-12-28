@@ -1252,6 +1252,11 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
           description:
             'When true in a git workspace, run the subagent inside an isolated git worktree branch.',
         },
+        bubbleApprovals: {
+          type: 'boolean',
+          description:
+            'When true, bubble interactive approval requests to the parent conversation instead of returning an error. Defaults to true for background dispatch.',
+        },
       },
       required: ['prompt'],
     },
@@ -1267,6 +1272,10 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         message: { type: 'string' },
         awaitResult: { type: 'boolean', description: 'Wait for resumed/running subagent completion before returning.' },
         timeoutMs: { type: 'number' },
+        bubbleApprovals: {
+          type: 'boolean',
+          description: 'When true, bubble interactive approval requests to the parent conversation.',
+        },
       },
       required: ['subagentId', 'message'],
     },
@@ -1567,6 +1576,10 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         background: { type: 'boolean', description: 'Run asynchronously in background (default true; always forced true in Dual-Brain Frontdesk mode).' },
         reuseSticky: { type: 'boolean', description: 'Resume the recent sticky worker for this conversation when available.' },
         maxSteps: { type: 'number' },
+        bubbleApprovals: {
+          type: 'boolean',
+          description: 'When true, interactive approval requests raise a card in the conversation instead of failing the tool. Defaults to true for background workers.',
+        },
       },
       required: ['prompt'],
     },
@@ -1592,6 +1605,10 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         message: { type: 'string', description: 'Follow-up instruction for the worker.' },
         awaitResult: { type: 'boolean', description: 'Ignored in Dual-Brain Frontdesk mode (always asynchronous).' },
         timeoutMs: { type: 'number' },
+        bubbleApprovals: {
+          type: 'boolean',
+          description: 'When true, interactive approval requests raise a card in the conversation instead of failing the tool.',
+        },
       },
       required: ['message'],
     },
@@ -2436,6 +2453,7 @@ export interface ToolRunnerHooks {
     userId: string;
     awaitResult?: boolean;
     timeoutMs?: number;
+    bubbleApprovals?: boolean;
   }) => Promise<Record<string, unknown>>;
   dispatchWorkerTaskFn?: (params: {
     parentAgentId: string;
@@ -2448,6 +2466,7 @@ export interface ToolRunnerHooks {
     background?: boolean;
     reuseSticky?: boolean;
     maxSteps?: number;
+    bubbleApprovals?: boolean;
   }) => Promise<Record<string, unknown>>;
   checkWorkerStatusFn?: (params: {
     parentAgentId: string;
@@ -2462,6 +2481,7 @@ export interface ToolRunnerHooks {
     message: string;
     awaitResult?: boolean;
     timeoutMs?: number;
+    bubbleApprovals?: boolean;
   }) => Promise<Record<string, unknown>>;
   cancelWorkerFn?: (params: {
     parentAgentId: string;
@@ -5785,7 +5805,7 @@ export class ToolRunner {
           maxSteps,
           ...(args.fork === true ? { fork: true } : {}),
           ...(args.worktree === true ? { worktree: true } : {}),
-          ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
+          bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
         });
         return {
           output: { ok: bg.ok, subagentId: bg.subagentId, status: bg.status, subagentType, ...(bg.error ? { error: bg.error } : {}) },
@@ -6365,6 +6385,7 @@ export class ToolRunner {
           subagentType,
           ...(args.fork === true ? { fork: true } : {}),
           ...(args.worktree === true ? { worktree: true } : {}),
+          bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
         });
         return {
           output: {
@@ -6388,6 +6409,7 @@ export class ToolRunner {
           subagentType,
           ...(args.fork === true ? { fork: true } : {}),
           ...(args.worktree === true ? { worktree: true } : {}),
+          ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
         });
         return { output: { taskId, status: 'completed', ...res } };
       }
@@ -6411,6 +6433,7 @@ export class ToolRunner {
         userId,
         awaitResult: args.awaitResult === true,
         ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+        ...(typeof args.bubbleApprovals === 'boolean' ? { bubbleApprovals: args.bubbleApprovals } : {}),
       });
       return { output: res, isError: res.ok === false };
     }
@@ -6471,6 +6494,7 @@ export class ToolRunner {
           ...(args.background !== undefined ? { background: args.background === true } : { background: true }),
           ...(args.reuseSticky === true ? { reuseSticky: true } : {}),
           ...(typeof args.maxSteps === 'number' ? { maxSteps: args.maxSteps } : {}),
+          ...(typeof args.bubbleApprovals === 'boolean' ? { bubbleApprovals: args.bubbleApprovals } : {}),
         });
         return { output: res, isError: res.ok === false };
       }
@@ -6483,6 +6507,7 @@ export class ToolRunner {
           subagentType,
           ...(args.fork === true ? { fork: true } : {}),
           ...(args.worktree === true ? { worktree: true } : {}),
+          bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
         });
         return {
           output: {
@@ -6525,6 +6550,7 @@ export class ToolRunner {
           message,
           awaitResult: args.awaitResult === true,
           ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+          ...(typeof args.bubbleApprovals === 'boolean' ? { bubbleApprovals: args.bubbleApprovals } : {}),
         });
         return { output: res, isError: res.ok === false };
       }
@@ -6537,6 +6563,7 @@ export class ToolRunner {
           userId,
           awaitResult: args.awaitResult === true,
           ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+          ...(typeof args.bubbleApprovals === 'boolean' ? { bubbleApprovals: args.bubbleApprovals } : {}),
         });
         return { output: res, isError: res.ok === false };
       }
