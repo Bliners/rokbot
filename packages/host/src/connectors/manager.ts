@@ -77,6 +77,10 @@ export class ConnectorsManager {
   private readonly fetchImpl: FetchLike;
   private readonly lookupFn?: DnsLookupFn;
   private readonly mcpSessions = new Map<string, string>();
+  /** Connectors for which `initialize` has already been attempted (avoids redundant round-trips on stateless servers). */
+  private readonly mcpSessionInitialized = new Set<string>();
+  /** In-flight `initialize` promises per connector, so concurrent calls share one round-trip. */
+  private readonly mcpInitInFlight = new Map<string, Promise<void>>();
   readonly stdioPool: StdioMcpPool;
   readonly pluginRegistry: ConnectorPluginRegistry;
   private bus?: EventBus;
@@ -804,6 +808,13 @@ export class ConnectorsManager {
         id,
       );
     const updated = this.getConnector(id)!;
+    // URL / auth changes invalidate a previously established MCP session.
+    const urlChanged = patch.url !== undefined && patch.url !== String(cur.url ?? '');
+    const authChanged = patch.auth !== undefined;
+    if (urlChanged || authChanged) {
+      this.mcpSessions.delete(id);
+      this.mcpSessionInitialized.delete(id);
+    }
     this.emitConnectorsChanged({ type: 'updated', connectorId: id });
     return updated;
   }
@@ -821,6 +832,7 @@ export class ConnectorsManager {
     const res = this.db.db.prepare('DELETE FROM connectors WHERE id = ?').run(id);
     if (res.changes > 0) {
       this.mcpSessions.delete(id);
+      this.mcpSessionInitialized.delete(id);
       this.emitConnectorsChanged({ type: 'deleted', connectorId: id });
     }
     return res.changes > 0;
@@ -874,7 +886,14 @@ export class ConnectorsManager {
     endpointUrl: string,
     method: string,
     params: Record<string, unknown> = {},
-    opts?: { accountId?: string; userId?: string; overrideToken?: string; retriedAuth?: boolean; signal?: AbortSignal },
+    opts?: {
+      accountId?: string;
+      userId?: string;
+      overrideToken?: string;
+      retriedAuth?: boolean;
+      retriedSession?: boolean;
+      signal?: AbortSignal;
+    },
   ): Promise<unknown> {
     const connRow = this.db.db
       .prepare('SELECT owner_user_id FROM connectors WHERE id = ?')
@@ -903,6 +922,43 @@ export class ConnectorsManager {
       }
     }
 
+    // Streamable-HTTP MCP servers (MCP session spec) issue an Mcp-Session-Id on
+    // `initialize` and reject any later request without it (HTTP 400 "no valid
+    // session ID provided"). The in-memory map is empty after a Host restart,
+    // so establish a session lazily before the first non-initialize call.
+    // `mcpSessionInitialized` prevents a round-trip on every call for stateless
+    // servers (no session header returned / initialize rejected), and the
+    // in-flight map coalesces concurrent callers into a single initialize.
+    if (
+      method !== 'initialize' &&
+      !opts?.retriedSession &&
+      !this.mcpSessions.get(connectorId) &&
+      !this.mcpSessionInitialized.has(connectorId)
+    ) {
+      let initPromise = this.mcpInitInFlight.get(connectorId);
+      if (!initPromise) {
+        initPromise = this.mcpJsonRpc(
+          connectorId,
+          endpointUrl,
+          'initialize',
+          {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'rokbot-host', version: '0.1.0' },
+          },
+          { ...opts, overrideToken: tokenOverride, retriedSession: true },
+        )
+          .then(() => undefined)
+          .catch(() => undefined)
+          .finally(() => {
+            this.mcpInitInFlight.delete(connectorId);
+          });
+        this.mcpInitInFlight.set(connectorId, initPromise);
+      }
+      await initPromise;
+      this.mcpSessionInitialized.add(connectorId);
+    }
+
     const headers = this.buildConnectorHeaders(connectorId, tokenOverride);
     const body = JSON.stringify({
       jsonrpc: '2.0',
@@ -910,6 +966,7 @@ export class ConnectorsManager {
       method,
       params,
     });
+    const hadSessionId = Boolean(headers['Mcp-Session-Id']);
     const resp = await this.fetchImpl(endpointUrl, {
       method: 'POST',
       headers,
@@ -920,6 +977,11 @@ export class ConnectorsManager {
     const respSession = resp.headers.get('mcp-session-id');
     if (respSession && respSession.trim()) {
       this.mcpSessions.set(connectorId, respSession.trim());
+    }
+    if (method === 'initialize') {
+      // Remember that initialize already ran for this connector (stateless
+      // servers never return a session id, so this stops repeated round-trips).
+      this.mcpSessionInitialized.add(connectorId);
     }
 
     if (resp.status === 401 && opts?.accountId && opts?.userId && this.oauth && !opts.retriedAuth) {
@@ -945,6 +1007,28 @@ export class ConnectorsManager {
 
     const text = await resp.text();
     if (!resp.ok) {
+      // Stale/expired session: re-initialize once and retry the call. Per the
+      // MCP Streamable HTTP spec a terminated session answers 404, and some
+      // servers answer 400 with a "no valid session id" message.
+      const sessionExpired =
+        (resp.status === 400 && /no valid session|session.*(not found|invalid|expired)/i.test(text)) ||
+        (resp.status === 404 && hadSessionId);
+      if (sessionExpired && !opts?.retriedSession && method !== 'initialize') {
+        this.mcpSessions.delete(connectorId);
+        this.mcpSessionInitialized.delete(connectorId);
+        await this.mcpJsonRpc(
+          connectorId,
+          endpointUrl,
+          'initialize',
+          { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rokbot-host', version: '0.1.0' } },
+          { ...opts, overrideToken: tokenOverride, retriedSession: true },
+        ).catch(() => undefined);
+        return await this.mcpJsonRpc(connectorId, endpointUrl, method, params, {
+          ...opts,
+          overrideToken: tokenOverride,
+          retriedSession: true,
+        });
+      }
       const err = new Error(`HTTP ${resp.status}: ${text.slice(0, 200)}`);
       if (resp.status === 401) (err as Error & { code?: string }).code = 'AUTH_REQUIRED';
       throw err;
