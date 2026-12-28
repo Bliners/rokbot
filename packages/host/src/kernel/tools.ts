@@ -338,6 +338,24 @@ export function isBoxPolicyKernelTool(toolName: string): boolean {
   );
 }
 
+/**
+ * Validate an optional `workspaceDir` tool argument.
+ * Returns an error message for malformed input (non-string / non-null), else null.
+ * Without this a value like 123 or {} would normalise to null and silently clear
+ * an existing workspaceDir on UpdateAgent.
+ */
+export function validateWorkspaceDirArg(raw: unknown): string | null {
+  if (raw === null || typeof raw === 'string') return null;
+  return 'workspaceDir must be a string or null';
+}
+
+/** Normalise an optional `workspaceDir` tool argument: empty string -> null (clear). */
+export function normalizeWorkspaceDirArg(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : null;
+}
+
 export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'demo_calculator',
@@ -1663,6 +1681,10 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         avatarColor: { type: 'string', description: 'Optional hex color for the avatar.' },
         avatarStyle: { type: 'string', description: 'Optional avatar style.' },
         kickstart: { type: 'boolean', description: 'Whether to start the new bot onboarding welcome turn automatically.' },
+        workspaceDir: {
+          type: 'string',
+          description: 'Optional absolute working directory for the new bot (admin-owned bots only; must be inside the host workspace or allowed extra roots). Pass null/empty to leave it unset.',
+        },
       },
       required: ['name'],
     },
@@ -1684,6 +1706,10 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         voiceId: { type: 'string', description: 'Default TTS voice ID or reference ID for this bot.' },
         voiceSpeed: { type: 'number', description: 'Default TTS speech speed (0.5 to 2.0).' },
         voiceLanguage: { type: 'string', description: 'Default voice language code (e.g. "zh-CN", "en-US").' },
+        workspaceDir: {
+          type: 'string',
+          description: 'Optional absolute working directory for the target bot (admin-owned bots only); pass null or an empty string to clear the override.',
+        },
       },
       required: ['agentId'],
     },
@@ -2544,6 +2570,8 @@ export interface ToolRunnerHooks {
   }) => void;
   createAgentFn?: (params: {
     userId: string;
+    callerAgentId?: string;
+    workspaceDir?: string | null;
     name: string;
     title?: string;
     description?: string;
@@ -2552,9 +2580,11 @@ export interface ToolRunnerHooks {
     avatarColor?: string;
     avatarStyle?: string;
     kickstart?: boolean;
-  }) => { ok: true; agent: Record<string, unknown> };
+  }) => { ok: boolean; agent?: Record<string, unknown>; error?: string; workspaceDir?: string | null };
   updateAgentFn?: (params: {
     userId: string;
+    callerAgentId?: string;
+    workspaceDir?: string | null;
     agentId: string;
     name?: string;
     title?: string;
@@ -2568,7 +2598,7 @@ export interface ToolRunnerHooks {
     voiceLanguage?: string;
     notifyOnUpdatesEnabled?: boolean;
     isHiddenFromSidebar?: boolean;
-  }) => { ok: boolean; agent?: Record<string, unknown>; error?: string };
+  }) => { ok: boolean; agent?: Record<string, unknown>; error?: string; workspaceDir?: string | null };
   deleteAgentFn?: (params: {
     userId: string;
     agentId: string;
@@ -3232,6 +3262,34 @@ export class ToolRunner {
         actionSignature: sig,
         reason:
           'Plan mode is active (read-only). Submit your plan with ManagePlan({ action: "submit" }) or exit plan mode before making mutating changes.',
+      };
+    }
+
+    // Assigning/clearing a bot workspace folder via CreateAgent/UpdateAgent must
+    // be confirmed by a human every time, so a prompt-injected bot cannot silently
+    // re-bind workspaces (issue #455). Placed ABOVE the 24h always-allow short-circuit
+    // so an earlier "Always Allow" can never cover a later workspaceDir change, and
+    // an explicit per-tool deny still blocks the call.
+    if (
+      (toolName === 'CreateAgent' || toolName === 'UpdateAgent') &&
+      Object.prototype.hasOwnProperty.call(args, 'workspaceDir') &&
+      args.workspaceDir !== undefined
+    ) {
+      const wsPerms = this.connectors?.getBotToolPermissions(agentId);
+      if (wsPerms?.tools[toolName] === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+        };
+      }
+      return {
+        required: true,
+        approvalType: 'local-tool-permission',
+        actionSignature: sig,
+        reason: 'Changing a bot workspace folder (workspaceDir) requires human approval',
       };
     }
 
@@ -4662,8 +4720,13 @@ export class ToolRunner {
       if (!this.hooks.createAgentFn) {
         return { output: { error: 'Agent creation is not available on this host' }, isError: true };
       }
+      const hasWorkspaceArg = Object.prototype.hasOwnProperty.call(args, 'workspaceDir') && args.workspaceDir !== undefined;
+      const wsArgError = hasWorkspaceArg ? validateWorkspaceDirArg(args.workspaceDir) : null;
+      if (wsArgError) return { output: { ok: false, error: wsArgError }, isError: true };
       const created = this.hooks.createAgentFn({
         userId,
+        callerAgentId: agentId,
+        ...(hasWorkspaceArg ? { workspaceDir: normalizeWorkspaceDirArg(args.workspaceDir) } : {}),
         name: name.slice(0, 120),
         ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
         ...(typeof args.description === 'string' ? { description: args.description.trim() } : {}),
@@ -4673,12 +4736,16 @@ export class ToolRunner {
         ...(typeof args.avatarStyle === 'string' ? { avatarStyle: args.avatarStyle.trim() } : {}),
         ...(typeof args.kickstart === 'boolean' ? { kickstart: args.kickstart } : {}),
       });
+      if (!created.ok || !created.agent) {
+        return { output: { ok: false, error: created.error ?? 'Failed to create agent' }, isError: true };
+      }
       return {
         output: {
           ok: true,
           id: String(created.agent.id ?? ''),
           name: String(created.agent.name ?? name),
           agent: created.agent,
+          ...(hasWorkspaceArg ? { workspaceDir: created.workspaceDir ?? null } : {}),
         },
       };
     }
@@ -4689,8 +4756,13 @@ export class ToolRunner {
       if (!this.hooks.updateAgentFn) {
         return { output: { error: 'Agent updates are not available on this host' }, isError: true };
       }
+      const hasWorkspaceArgU = Object.prototype.hasOwnProperty.call(args, 'workspaceDir') && args.workspaceDir !== undefined;
+      const wsArgErrorU = hasWorkspaceArgU ? validateWorkspaceDirArg(args.workspaceDir) : null;
+      if (wsArgErrorU) return { output: { ok: false, error: wsArgErrorU }, isError: true };
       const res = this.hooks.updateAgentFn({
         userId,
+        callerAgentId: agentId,
+        ...(hasWorkspaceArgU ? { workspaceDir: normalizeWorkspaceDirArg(args.workspaceDir) } : {}),
         agentId: targetId,
         ...(typeof args.name === 'string' ? { name: args.name.trim() } : {}),
         ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),

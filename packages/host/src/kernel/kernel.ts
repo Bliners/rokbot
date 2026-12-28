@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
+import { isSubPathOrSame, resolveLongestExistingRealPath } from '../box/host-local-box.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
@@ -950,6 +951,24 @@ export class AgentKernel {
     | ((askId: string, resolution: { status: 'answered' | 'dismissed'; values?: Record<string, unknown> }) => void)
     | null = null;
 
+  /**
+   * Effective workspace confinement of the *calling* bot (issue #455 guardrails):
+   * returns whether its workspace is narrowed and the resolved workspaceRoot it
+   * may hand down to teammate bots.
+   */
+  private resolveCallerWorkspaceScope(callerAgentId: string | undefined): { scoped: boolean; root: string | null } {
+    if (!callerAgentId) return { scoped: false, root: null };
+    try {
+      const ws = this.boxManager.resolveHostWorkspaceForAgent(callerAgentId);
+      if (!ws.scoped) return { scoped: false, root: null };
+      // Resolve symlinks so containment compares real paths.
+      return { scoped: true, root: resolveLongestExistingRealPath(path.resolve(ws.workspaceRoot)) };
+    } catch {
+      // Fail closed: an unexpected lookup error must never bypass confinement.
+      return { scoped: true, root: null };
+    }
+  }
+
   constructor(
     private readonly db: HostDatabase,
     private readonly bus: EventBus,
@@ -1509,10 +1528,43 @@ export class AgentKernel {
             { ownerUserId, agentId },
           );
         },
-        createAgentFn: ({ userId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, kickstart }) => {
+        createAgentFn: ({ userId, callerAgentId, workspaceDir, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, kickstart }) => {
           const cleanName = name.trim() || 'Assistant';
           const now = Date.now();
           const id = `bot-${uuid().slice(0, 12)}`;
+          // Optional per-bot workspaceDir: admin-only, validated BEFORE the agent
+          // is inserted so an invalid path never leaves an orphan agent record.
+          let nextWorkspaceDir: string | null = null;
+          if (workspaceDir !== undefined) {
+            const callerRole = this.db.getUserById(userId)?.role ?? 'member';
+            if (callerRole !== 'admin') return { ok: false, error: 'workspaceDir requires an admin caller' };
+            const scope = this.resolveCallerWorkspaceScope(callerAgentId);
+            const wantsDir = typeof workspaceDir === 'string' && workspaceDir.trim() ? workspaceDir.trim() : null;
+            if (scope.scoped) {
+              if (!wantsDir) {
+                return {
+                  ok: false,
+                  error: 'A workspace-restricted bot must assign a workspaceDir inside its own workspace root when creating a teammate bot',
+                };
+              }
+              if (
+                !scope.root ||
+                !isSubPathOrSame(resolveLongestExistingRealPath(path.resolve(wantsDir)), resolveLongestExistingRealPath(scope.root))
+              ) {
+                return {
+                  ok: false,
+                  error: `workspaceDir must stay inside the caller bot's workspace root (${scope.root ?? 'unknown'})`,
+                };
+              }
+            }
+            if (wantsDir) {
+              try {
+                nextWorkspaceDir = this.boxManager.validateBotWorkspaceDirForBot(id, wantsDir);
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) };
+              }
+            }
+          }
           const rec: AgentRecord = {
             id,
             ownerUserId: userId,
@@ -1545,18 +1597,91 @@ export class AgentKernel {
             updatedAtMs: now,
           };
           this.db.insertAgent(rec);
-          const summary = this.db.toAgentSummary(rec, false);
+          if (nextWorkspaceDir) {
+            try {
+              const ws = this.boxManager.setBotWorkspaceDir(id, nextWorkspaceDir);
+              nextWorkspaceDir = ws.workspaceDir;
+            } catch (err) {
+              // Validation already passed, so this is unexpected: roll the agent back
+              // before anything was published to clients.
+              this.db.deleteAgents([id]);
+              return { ok: false, error: err instanceof Error ? err.message : String(err) };
+            }
+          }
+          const summary = this.db.toAgentSummary(this.db.getAgentRecord(id) ?? rec, false);
+          if (nextWorkspaceDir) {
+            this.bus.publish('forever-box', {
+              agentId: id,
+              executionBoxId: this.boxManager.getBotBinding(id),
+              workspaceDir: nextWorkspaceDir,
+              updatedAtMs: Date.now(),
+            });
+          }
           this.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: userId, agentId: id });
           this.bus.publishAgentsSnapshot(userId);
           if (kickstart === true) {
             this.scheduleOnboarding(id, userId, { force: true });
           }
-          return { ok: true, agent: summary as unknown as Record<string, unknown> };
+          return { ok: true, agent: summary as unknown as Record<string, unknown>, workspaceDir: nextWorkspaceDir };
         },
-        updateAgentFn: ({ userId, agentId: targetId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, notifyOnUpdatesEnabled, isHiddenFromSidebar, voiceId, voiceSpeed, voiceLanguage }) => {
+        updateAgentFn: ({ userId, callerAgentId, workspaceDir, agentId: targetId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, notifyOnUpdatesEnabled, isHiddenFromSidebar, voiceId, voiceSpeed, voiceLanguage }) => {
           const userRole = this.db.getUserById(userId)?.role ?? 'member';
           const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
           if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
+          // Optional per-bot workspaceDir override (issue #455): validate first, persist after.
+          let nextWorkspaceDir: string | null | undefined;
+          if (workspaceDir !== undefined) {
+            const targetOwnerRole = this.db.getUserById(existing.ownerUserId)?.role ?? 'member';
+            if (userRole !== 'admin' || targetOwnerRole !== 'admin') {
+              return { ok: false, error: 'workspaceDir requires an admin caller and an admin-owned target bot' };
+            }
+            const wantsDir = typeof workspaceDir === 'string' && workspaceDir.trim() ? workspaceDir.trim() : null;
+            const callerScope = this.resolveCallerWorkspaceScope(callerAgentId);
+            if (callerScope.scoped) {
+              const isSelf = Boolean(callerAgentId) && callerAgentId === targetId;
+              if (isSelf) {
+                return { ok: false, error: 'A workspace-restricted bot cannot change its own workspaceDir' };
+              }
+              if (wantsDir) {
+                if (
+                  !callerScope.root ||
+                  !isSubPathOrSame(
+                    resolveLongestExistingRealPath(path.resolve(wantsDir)),
+                    resolveLongestExistingRealPath(callerScope.root),
+                  )
+                ) {
+                  return {
+                    ok: false,
+                    error: `workspaceDir must stay inside the caller bot's workspace root (${callerScope.root ?? 'unknown'})`,
+                  };
+                }
+              } else {
+                // Clearing an override widens the teammate to the effective root it
+                // falls back to: shared -> hostWorkspaceDir, isolated -> its own dir.
+                // Compare THAT root (not the old override) with the caller's root.
+                const wsCfg = this.boxManager.getConfig();
+                const postClearRoot =
+                  wsCfg.hostWorkspaceIsolation === 'isolated'
+                    ? path.join(wsCfg.hostWorkspaceDir, targetId)
+                    : wsCfg.hostWorkspaceDir;
+                const realPostClear = resolveLongestExistingRealPath(path.resolve(postClearRoot));
+                const realCaller = callerScope.root ? resolveLongestExistingRealPath(callerScope.root) : null;
+                const widened = !realCaller || !isSubPathOrSame(realPostClear, realCaller);
+                if (widened) {
+                  return { ok: false, error: "Clearing this bot's workspaceDir would widen it outside the caller bot's workspace root" };
+                }
+              }
+            }
+            if (wantsDir) {
+              try {
+                nextWorkspaceDir = this.boxManager.validateBotWorkspaceDirForBot(targetId, wantsDir);
+              } catch (err) {
+                return { ok: false, error: err instanceof Error ? err.message : String(err) };
+              }
+            } else {
+              nextWorkspaceDir = null;
+            }
+          }
           const patch: Partial<AgentRecord> = {};
           if (name !== undefined && name.trim()) patch.name = name.trim().slice(0, 120);
           if (title !== undefined) patch.title = title;
@@ -1583,9 +1708,27 @@ export class AgentKernel {
           }
           const updated = this.db.updateAgentFields(targetId, patch);
           if (!updated) return { ok: false, error: `Agent not found: ${targetId}` };
+          if (nextWorkspaceDir !== undefined) {
+            try {
+              const ws = this.boxManager.setBotWorkspaceDir(targetId, nextWorkspaceDir);
+              nextWorkspaceDir = ws.workspaceDir;
+              this.bus.publish('forever-box', {
+                agentId: targetId,
+                executionBoxId: this.boxManager.getBotBinding(targetId),
+                workspaceDir: ws.workspaceDir,
+                updatedAtMs: Date.now(),
+              });
+            } catch (err) {
+              return { ok: false, error: err instanceof Error ? err.message : String(err) };
+            }
+          }
           const summary = this.db.toAgentSummary(updated, false);
           this.bus.publish('agent-upserted', { activeAgentId: targetId, agent: summary }, { ownerUserId: updated.ownerUserId, agentId: targetId });
-          return { ok: true, agent: summary as unknown as Record<string, unknown> };
+          return {
+            ok: true,
+            agent: summary as unknown as Record<string, unknown>,
+            ...(nextWorkspaceDir !== undefined ? { workspaceDir: nextWorkspaceDir } : {}),
+          };
         },
         deleteAgentFn: ({ userId, agentId: targetId }) => {
           if (targetId === 'main') return { ok: false, error: 'Cannot delete the primary main bot' };
