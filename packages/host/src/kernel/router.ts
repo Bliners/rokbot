@@ -19,7 +19,7 @@ import {
   syncModelsDevCatalog,
 } from './model-pricing.js';
 import type { HostDatabase } from '../storage/db.js';
-import { modelSupportsNativeVision } from './model-catalog.js';
+import { inferModelVisionCapability, type ModelVisionCapability } from './model-catalog.js';
 import type { MagpiePluginHost } from './magpie-plugin-host.js';
 import { OAuthTransientError, type ModelOAuthManager } from './oauth-providers.js';
 import { isTransientNetworkError } from '../util/fetch-retry.js';
@@ -109,6 +109,7 @@ export interface ResolvedCandidate {
   summaryThresholdTokens: number;
   contextMode?: 'auto' | 'manual';
   supportsVision?: boolean;
+  visionCapability?: ModelVisionCapability;
   inputModalities?: string[];
   provider: LlmProvider;
   providerConfig?: ModelProvider;
@@ -687,6 +688,7 @@ export class ModelRouter {
           contextWindowTokens: 128_000,
           summaryThresholdTokens: 96_000,
           supportsVision: false,
+          visionCapability: 'unsupported',
           provider: this.demoProvider,
         },
       ];
@@ -772,10 +774,11 @@ export class ModelRouter {
               provider: provCfg,
               syncedCatalogs,
             }).inputModalities;
-      const supportsVision =
+      const visionCapability: ModelVisionCapability =
         useDemo || provCfg.baseUrl === 'demo://local'
-          ? false
-          : modelSupportsNativeVision(profile.model, { inputModalities: refInputModalities });
+          ? 'unsupported'
+          : inferModelVisionCapability(profile.model, { inputModalities: refInputModalities });
+      const supportsVision = visionCapability === 'supported';
 
       const cand: ResolvedCandidate = {
         providerId: provCfg.id,
@@ -787,6 +790,7 @@ export class ModelRouter {
         summaryThresholdTokens: effectiveSummary,
         contextMode: !primary && routeSummaryDisabled ? 'manual' : profile.contextMode,
         supportsVision,
+        visionCapability,
         ...(refInputModalities && refInputModalities.length > 0 ? { inputModalities: refInputModalities } : {}),
         provider,
         providerConfig: provCfg,
@@ -832,6 +836,7 @@ export class ModelRouter {
         contextWindowTokens: 128_000,
         summaryThresholdTokens: 96_000,
         supportsVision: false,
+        visionCapability: 'unsupported',
         provider: this.demoProvider,
       });
     }
@@ -923,6 +928,7 @@ export class ModelRouter {
     snapshot?: TurnRouteSnapshot,
     selectMessagesForProvider?: (maxImages?: number) => StreamRequest['messages'],
   ): AsyncGenerator<{ event: StreamEvent; candidate: ResolvedCandidate }, void, void> {
+    const routeSnapshot = snapshot ?? this.snapshotRoute(agentId, scenario);
     let candidates = this.resolveCandidates(agentId, scenario, snapshot);
     const ownerAgent = this.db.getAgentRecord(agentId);
     const ownerUserId = ownerAgent?.ownerUserId;
@@ -1027,12 +1033,29 @@ export class ModelRouter {
           const maxImagesLimit =
             cand.providerConfig?.modelMaxImagesPerRequest?.[cand.model] ??
             cand.providerConfig?.defaultMaxImagesPerRequest;
+          const stripImagesForTextOnly = cand.visionCapability === 'unsupported';
           const effectiveMessages = (() => {
             // Planned requests own the final image selection, including on failover.
-            if (selectMessagesForProvider) return selectMessagesForProvider(maxImagesLimit);
-            if (!maxImagesLimit || maxImagesLimit <= 0) return req.messages;
+            const baseMessages = selectMessagesForProvider
+              ? selectMessagesForProvider(stripImagesForTextOnly ? undefined : maxImagesLimit)
+              : req.messages;
+            if (stripImagesForTextOnly) {
+              const droppedNote = '[Image omitted: model does not support vision]';
+              let changed = false;
+              const stripped = baseMessages.map((m) => {
+                if (m.role !== 'user' || !m.images || m.images.length === 0) return m;
+                changed = true;
+                const { images: _images, ...rest } = m;
+                return {
+                  ...rest,
+                  content: m.content ? `${m.content}\n${droppedNote}` : droppedNote,
+                };
+              });
+              return changed ? stripped : baseMessages;
+            }
+            if (selectMessagesForProvider || !maxImagesLimit || maxImagesLimit <= 0) return baseMessages;
             let remaining = maxImagesLimit;
-            const out = req.messages.slice();
+            const out = baseMessages.slice();
             for (let mi = out.length - 1; mi >= 0; mi--) {
               const m = out[mi]!;
               if (m.role !== 'user' || !m.images || m.images.length === 0) continue;
@@ -1104,7 +1127,8 @@ export class ModelRouter {
             this.pinnedCandidate.delete(pinKey);
             this.pinnedCandidate.set(pinKey, {
               profileId: cand.profileId,
-              primaryProfileId: candidates[0]?.profileId ?? cand.profileId,
+              primaryProfileId:
+                routeSnapshot.orderedItems[0]?.profileId ?? candidates[0]?.profileId ?? cand.profileId,
               expiresAtMs: Date.now() + 5 * 60_000,
             });
           }
