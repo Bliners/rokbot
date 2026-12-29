@@ -214,7 +214,7 @@ export class AgentKernel {
     private readonly push?: PushDispatcher,
   ) {
     this.prompts = new PromptAssembler(db);
-    this.summarizer = new SummarizationOrchestrator();
+    this.summarizer = new SummarizationOrchestrator(id => db.getAgentRecord(id)?.isGroup === true);
     this.pendingBatches = new PendingToolBatchStore();
     this.approvalExpiry = createApprovalExpiry(db, (agentId, entryId) =>
       this.resolveApproval({ agentId, entryId, decision: 'expire' }));
@@ -372,7 +372,7 @@ export class AgentKernel {
       db, router,
     });
     this.approvals = new ApprovalCoordinator({
-      db, bus, push, voiceActivity: this.voiceActivity, turns: this.turns, tools: this.tools,
+      boxManager, db, bus, router, push, voiceActivity: this.voiceActivity, turns: this.turns, tools: this.tools,
       pendingBatches: this.pendingBatches, pendingWorkLedger: this.pendingWorkLedger,
       toolJournal: this.toolJournal, approvalExpiry: this.approvalExpiry,
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
@@ -382,7 +382,7 @@ export class AgentKernel {
       webhooks: this.webhooks, results: this.results,
     });
     this.toolBatchDeps = {
-      db, bus, connectors, router,
+      boxManager, db, bus, connectors, router,
       autoReviewCache: this.autoReviewCache, toolJournal: this.toolJournal, turnSteer: this.turnSteer,
       history: this.history, pendingWorkLedger: this.pendingWorkLedger, results: this.results,
       toolSpills: this.toolSpills, workingState: this.workingState,
@@ -780,8 +780,8 @@ export class AgentKernel {
     }
   }
 
-  invalidateSentPrefixState(agentId: string): void {
-    invalidatePrefixCaches(agentId, this.sentPrefixStates, this.lastRequestFingerprints, this.history, this.db);
+  invalidateSentPrefixState(agentId: string, reason: 'reset' | 'overflow' = 'reset'): void {
+    invalidatePrefixCaches(agentId, this.sentPrefixStates, this.lastRequestFingerprints, this.history, this.db, reason);
   }
 
   private setLastRequestFingerprint(key: string, fp: RequestFingerprint): void {
@@ -809,7 +809,7 @@ export class AgentKernel {
       getSentPrefixState: (key) => this.getSentPrefixState(key),
       setSentPrefixState: (key, state) => this.setSentPrefixState(key, state),
       setLastRequestFingerprint: (key, fp) => this.setLastRequestFingerprint(key, fp),
-      invalidateSentPrefixState: (id) => this.invalidateSentPrefixState(id),
+      invalidateSentPrefixState: (id, reason) => this.invalidateSentPrefixState(id, reason),
       planRequestContext: (...args) => this.planRequestContext(...args),
       buildWarmCompactionPrefix: (id) => this.buildWarmCompactionPrefix(id),
       buildVisionObservationMessage: (...args) => this.buildVisionObservationMessage(...args),

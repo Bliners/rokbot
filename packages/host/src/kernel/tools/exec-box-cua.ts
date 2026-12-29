@@ -26,6 +26,8 @@ export async function execBoxCuaTool(
   opts?: ToolExecOpts,
 ): Promise<ToolExecutionResult | null> {
   const hooks = runner.getHooks();
+  // Group rooms route approval checks and path grants to the speaker bot, so box execution must use the same identity.
+  const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
   if (toolName === 'box_exec' || toolName === 'await_shell') {
     const cmd = String(args.command ?? 'echo ok');
     const secretCheck = detectHostSecretScanCommand(cmd);
@@ -35,7 +37,7 @@ export async function execBoxCuaTool(
         isError: true,
       };
     }
-    const { env, plaintexts } = getDecryptedEnvForAgent(runner.db, userId, convId);
+    const { env, plaintexts } = getDecryptedEnvForAgent(runner.db, userId, boxAgentId);
     const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined;
     const autoPromoteMs = Number(process.env.ROKBOT_AUTO_BG_PROMOTE_MS ?? 15_000);
     const canPromote = args.background === undefined && args.waitForCompletion !== true &&
@@ -43,7 +45,7 @@ export async function execBoxCuaTool(
       (typeof args.timeoutMs !== 'number' || args.timeoutMs > autoPromoteMs) &&
       hooks.getExecutionMode?.(convId, userId) === 'adaptive';
     if (hooks.backgroundJobs && (args.background === true || canPromote)) {
-      const hostClient = runner.boxManager.getClientForAgent(convId, userId);
+      const hostClient = runner.boxManager.getClientForAgent(boxAgentId, userId);
       if (hostClient instanceof HostLocalBoxClient) {
         const sessionState = sessionId ? hooks.shellSessions?.get(convId, sessionId) : undefined;
         let prepared;
@@ -115,7 +117,7 @@ export async function execBoxCuaTool(
     const effectiveCwd = typeof args.cwd === 'string' ? args.cwd : wrapped?.cwd;
     const effectiveEnv = wrapped ? { ...wrapped.env, ...env } : env;
     try {
-      const execOutcome = await runner.withBoxClientRetry(convId, userId, (client) =>
+      const execOutcome = await runner.withBoxClientRetry(boxAgentId, userId, (client) =>
         client.exec(
           {
             cmd: effectiveCmd,
@@ -204,14 +206,14 @@ export async function execBoxCuaTool(
       } else if (resolvedLocal.startsWith(path.resolve(runner.db.agentsDir) + path.sep)) {
         return { output: { error: 'access denied to other agent storage' }, isError: true };
       } else {
-        const resolvedForSend = runner.boxManager.resolveBoxForAgent(convId, userId);
+        const resolvedForSend = runner.boxManager.resolveBoxForAgent(boxAgentId, userId);
         if (resolvedForSend.kind === 'none') {
           return { output: { error: BOX_DISABLED_MSG }, isError: true };
         }
         if (resolvedForSend.kind === 'unavailable' && resolvedForSend.errorCode === 'E_BOX_UNAVAILABLE') {
           return { output: { error: `${resolvedForSend.errorCode}: ${resolvedForSend.reason ?? 'Bound box is unavailable'}`, code: resolvedForSend.errorCode }, isError: true };
         }
-        const readForSend = await runner.withBoxClientRetry(convId, userId, async (client) => {
+        const readForSend = await runner.withBoxClientRetry(boxAgentId, userId, async (client) => {
           const hash = createHash('sha256');
           const fd = fs.openSync(absPath, 'w');
           let offset = 0;
@@ -331,7 +333,7 @@ export async function execBoxCuaTool(
     toolName === 'box_gui_action' ||
     toolName === 'box_request_takeover'
   ) {
-    if (toolName === 'box_gui_action' && runner.boxManager.getScreenSeat(convId) === 'user') {
+    if (toolName === 'box_gui_action' && runner.boxManager.getScreenSeat(boxAgentId) === 'user') {
       return {
         output: {
           error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
@@ -340,9 +342,9 @@ export async function execBoxCuaTool(
       };
     }
     try {
-      const outcome = await runner.withBoxClientRetry(convId, userId, async (client): Promise<ToolExecutionResult> => {
+      const outcome = await runner.withBoxClientRetry(boxAgentId, userId, async (client): Promise<ToolExecutionResult> => {
         if (toolName === 'box_read_files' || toolName === 'box_apply_edits') {
-          return executeBatchFiles(runner, client, convId, userId, toolName, args, opts);
+          return executeBatchFiles(runner, client, boxAgentId, userId, toolName, args, opts);
         }
         // Single-file and batch tools must share the same Host observation
         // across relative, /workspace and real paths.
@@ -412,7 +414,7 @@ export async function execBoxCuaTool(
           const content = Buffer.from(res.data, 'base64').toString('utf8');
           const partial = res.offset !== 0 || !res.eof;
           for (const key of new Set([fileKey(filePath), res.path])) {
-            hooks.fsGuard?.observe(convId, key, {
+            hooks.fsGuard?.observe(boxAgentId, key, {
               sha256: res.sha256, size: res.size, partial,
             });
           }
@@ -438,14 +440,14 @@ export async function execBoxCuaTool(
           const preState = await readCurrentFileState(client, filePath, 2 * 1024 * 1024);
           const key = fileKey(filePath);
           const check = (hooks.fsGuard ?? new FileObservationGuard()).checkWriteAllowed(
-            convId, key, preState, { force, expectedSha256: args.expectedSha256 },
+            boxAgentId, key, preState, { force, expectedSha256: args.expectedSha256 },
           );
           if (!check.ok) return { output: { ok: false, code: check.code, error: check.error }, isError: true };
           const nextBuf = Buffer.from(content, 'utf8');
           const afterSha256 = sha256Buffer(nextBuf);
           if (opts?.requestId) {
             await capturePreWriteSnapshot(runner.db, client, {
-              agentId: convId,
+              agentId: boxAgentId,
               requestId: opts.requestId,
               filePath,
               afterSha256,
@@ -461,7 +463,7 @@ export async function execBoxCuaTool(
             final: true,
           });
           for (const name of new Set([key, filePath])) {
-            hooks.fsGuard?.observe(convId, name, { sha256: afterSha256, size: nextBuf.byteLength });
+            hooks.fsGuard?.observe(boxAgentId, name, { sha256: afterSha256, size: nextBuf.byteLength });
           }
           return { output: res };
         }
@@ -486,7 +488,7 @@ export async function execBoxCuaTool(
           const preSha = readRes.sha256 || sha256Buffer(preBuf);
           const key = fileKey(filePath);
           const check = (hooks.fsGuard ?? new FileObservationGuard()).checkWriteAllowed(
-            convId, key, { existed: true, sha256: preSha }, { force, expectedSha256: args.expectedSha256 },
+            boxAgentId, key, { existed: true, sha256: preSha }, { force, expectedSha256: args.expectedSha256 },
           );
           if (!check.ok) return { output: { ok: false, code: check.code, error: check.error }, isError: true };
           const original = preBuf.toString('utf8');
@@ -507,7 +509,7 @@ export async function execBoxCuaTool(
           const afterSha256 = sha256Buffer(nextBuf);
           if (opts?.requestId) {
             await capturePreWriteSnapshot(runner.db, client, {
-              agentId: convId,
+              agentId: boxAgentId,
               requestId: opts.requestId,
               filePath,
               afterSha256,
@@ -523,7 +525,7 @@ export async function execBoxCuaTool(
             final: true,
           });
           for (const name of new Set([key, filePath])) {
-            hooks.fsGuard?.observe(convId, name, { sha256: afterSha256, size: nextBuf.byteLength });
+            hooks.fsGuard?.observe(boxAgentId, name, { sha256: afterSha256, size: nextBuf.byteLength });
           }
           return {
             output: {
@@ -566,7 +568,7 @@ export async function execBoxCuaTool(
             if (before.existed && before.eof === false) {
               return { output: { ok: false, error: `File exceeds 4 MiB patch limit: ${filePath}` }, isError: true };
             }
-            const check = guard.checkWriteAllowed(convId, key, before, {
+            const check = guard.checkWriteAllowed(boxAgentId, key, before, {
               force: e.force === true, expectedSha256: e.expectedSha256,
             });
             if (!check.ok) {
@@ -604,7 +606,7 @@ export async function execBoxCuaTool(
             for (const item of staged) {
               if (opts?.requestId) {
                 item.snapshotId = (await capturePreWriteSnapshot(runner.db, client, {
-                  agentId: convId,
+                  agentId: boxAgentId,
                   requestId: opts.requestId,
                   filePath: item.path,
                   afterSha256: item.afterSha,
@@ -651,7 +653,7 @@ export async function execBoxCuaTool(
               }
             }
             let cleanupFailed = false;
-            try { if (redundant.length) runner.db.deleteTurnFileSnapshots(convId, redundant); }
+            try { if (redundant.length) runner.db.deleteTurnFileSnapshots(boxAgentId, redundant); }
             catch { cleanupFailed = true; }
             return {
               output: {
@@ -663,7 +665,7 @@ export async function execBoxCuaTool(
           }
           for (const [key, item] of byFile) {
             for (const name of new Set([key, item.path])) {
-              hooks.fsGuard?.observe(convId, name, { sha256: item.afterSha, size: item.nextBuf.byteLength });
+              hooks.fsGuard?.observe(boxAgentId, name, { sha256: item.afterSha, size: item.nextBuf.byteLength });
             }
           }
           return {
@@ -814,11 +816,19 @@ export async function execBoxCuaTool(
         }
 
         if (toolName === 'box_gui_action') {
+          if (runner.boxManager.getScreenSeat(boxAgentId) === 'user') {
+            return {
+              output: {
+                error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
+              },
+              isError: true,
+            };
+          }
           return await runner.executeBoxGuiAction(client, args, convId, userId);
         }
 
         // box_request_takeover
-        const status = await runner.boxManager.ensureBox(convId);
+        const status = await runner.boxManager.ensureBox(boxAgentId);
         if (status.mode === 'host' && !status.vncAvailable) {
           return {
             output: {
