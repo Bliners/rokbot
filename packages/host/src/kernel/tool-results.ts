@@ -12,7 +12,7 @@ import {
 } from './engine/index.js';
 import { sliceEndUtf16Safe, truncateUtf16Safe } from '../util/text-safe.js';
 import type { ToolExecutionResult } from './tools.js';
-import { workspaceRows, workspaceSpill, WORKSPACE_PREVIEW_BYTES } from './workspace-tool-output.js';
+import { workspaceFileView, workspaceReadSpill, workspaceRows, workspaceSpill, WORKSPACE_PREVIEW_BYTES } from './workspace-tool-output.js';
 
 const LIVE_TOOL_RESULT_MAX_BYTES = 32_768;
 
@@ -21,13 +21,13 @@ export function capToolResultContent(
   spillOpts?: { spillStore?: ToolSpillStore; agentId?: string; toolName?: string; onSpill?: () => void; replay?: boolean },
 ): string {
   const rows = workspaceRows(spillOpts?.toolName, raw);
-  const view = rows ? { ...rows.header, [rows.field]: rows.rows } : raw;
+  const view = rows ? { ...rows.header, [rows.field]: rows.rows } : workspaceFileView(spillOpts?.toolName, raw);
   const s = typeof view === 'string' ? view : JSON.stringify(view ?? '');
   const bytes = Buffer.byteLength(s);
   if (bytes <= (rows ? WORKSPACE_PREVIEW_BYTES : LIVE_TOOL_RESULT_MAX_BYTES)) return s;
   if (spillOpts?.spillStore && spillOpts.agentId) {
     try {
-      const workspace = rows && workspaceSpill(rows);
+      const workspace = rows ? workspaceSpill(rows) : workspaceReadSpill(spillOpts.toolName, raw);
       const text = workspace?.text ?? formatSpillText(raw, s);
       const { spillStore, agentId, toolName = 'tool', replay } = spillOpts;
       const rec = replay ? spillStore.findExisting(agentId, toolName, text) : spillStore.save(agentId, toolName, text);

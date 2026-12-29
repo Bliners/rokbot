@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HostLocalBoxClient } from '../src/box/host-local-box.js';
+import { FileObservationGuard, sha256Buffer } from '../src/kernel/engine/fs-guard.js';
 import { ToolSpillStore } from '../src/kernel/engine/tool-spill.js';
 import type { ChatMessage } from '../src/kernel/providers/types.js';
 import { capToolResultContent } from '../src/kernel/tool-results.js';
@@ -21,6 +22,103 @@ function temporaryDirectory() {
 }
 
 describe('workspace tool results on the model wire', () => {
+  it('compacts whole-file reads without losing text or the digest, and keeps range reads unambiguous', () => {
+    const content = 'const label = "猫";\r\n';
+    const sha256 = sha256Buffer(Buffer.from(content));
+    const length = Buffer.byteLength(content);
+    const full = { path: root + '/file.js', content, offset: 0, length, size: length, eof: true, sha256 };
+    const opts = { toolName: 'box_read_file' };
+    const live = capToolResultContent(full, opts);
+    expect(JSON.parse(live)).toEqual({ content, sha256 });
+    expect(capToolResultContent(JSON.parse(JSON.stringify(full)), { ...opts, replay: true })).toBe(live);
+    expect(full.path).toBe(root + '/file.js');
+    for (const [offset, eof] of [[0, false], [4, true]] as const) {
+      const range = { content, offset, length, size: length + 4, eof, sha256, sha256Scope: 'chunk' };
+      expect(JSON.parse(capToolResultContent({ path: full.path, ...range }, opts))).toEqual(range);
+    }
+    const image = { path: 'photo.jpg', attachedToVision: true, width: 5, height: 2 };
+    expect(capToolResultContent(image, opts)).toBe(JSON.stringify(image));
+  });
+
+  it('spills oversized reads as physical lines and bounds the preview without hiding range limits', () => {
+    const spillStore = new ToolSpillStore(temporaryDirectory());
+    const options = { agentId: 'bot', toolName: 'box_read_file', spillStore };
+    const noise = '📦\t\u0001"'.repeat(4000);
+    const content = `start${noise}\nneedle "x"\n${noise}end`;
+    const length = Buffer.byteLength(content);
+    const sha256 = sha256Buffer(Buffer.from(content));
+    const full = { path: 'app.log', content, size: length, offset: 0, length, eof: true, sha256 };
+    for (const offset of [0, 128]) {
+      const read = offset ? { ...full, offset, size: length + offset, sha256Scope: 'chunk' } : full;
+      const wire = capToolResultContent(read, options);
+      expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(4096);
+      const receipt = JSON.parse(wire);
+      expect(receipt).toMatchObject({ truncated: true, read: 'ReadSpilledOutput', size: read.size, sha256 });
+      expect(receipt.preview).toMatch(/^start.*…\[clipped\]….*end$/u);
+      expect(receipt.preview).toBe(Buffer.from(receipt.preview).toString());
+      if (offset) expect(receipt).toMatchObject({ offset, length, eof: true, sha256Scope: 'chunk', hint: expect.stringContaining('box_grep') });
+      else expect(receipt.sha256Scope).toBeUndefined();
+      expect(spillStore.read('bot', receipt.spillId, { grep: '^needle' }))
+        .toMatchObject({ totalLines: 3, totalBytes: length, matchCount: 1, content: '2: needle "x"' });
+      expect(spillStore.read('bot', receipt.spillId, { offset: 2, limit: 1 }).content).toBe('2: needle "x"');
+      expect(capToolResultContent(read, { ...options, replay: true })).toBe(wire);
+    }
+  });
+
+  it('preserves file order, exact bytes and error evidence while trimming successful edit receipts', () => {
+    const files = [{ path: 'a.ts', content: 'x' }, { path: 'b.ts', content: '猫' }]
+      .map(f => ({ ...f, ok: true, bytes: Buffer.byteLength(f.content) }));
+    const reads = { files: files.map(f => ({ ...f, truncated: false })) };
+    const digest = sha256Buffer(Buffer.from('abc'));
+    const edit = { ok: true, path: root + '/file.js', replacements: 2, sha256: digest };
+    const write = { path: edit.path, offset: 0, written: 3, size: 3, sha256: digest };
+    const patched = [{ path: 'a.ts', replacements: 2, created: false }, { path: 'b.ts', replacements: 1, created: true }];
+    const patch = { ok: true, filesChanged: patched.map(f => ({ ...f, sha256: digest })) };
+    const changes = files.map(({ path, bytes }) => ({ path, bytes }));
+    const batch = { ok: true, files: changes.map(f => ({ ...f, sha256: digest })) };
+    for (const [toolName, raw, expected] of [
+      ['box_read_files', reads, { files }],
+      ['box_edit_file', edit, { ok: true, replacements: 2 }],
+      ['box_write_file', write, { ok: true, written: 3 }],
+      ['box_write_file', { ...write, fileSha256: digest }, { ok: true, written: 3 }],
+      ['box_apply_patch', patch, { ok: true, filesChanged: patched }],
+      ['box_apply_edits', batch, { ok: true, files: changes }],
+    ] as const) {
+      const original = JSON.stringify(raw);
+      const wire = capToolResultContent(raw, { toolName });
+      expect(JSON.parse(wire)).toEqual(expected);
+      expect(Buffer.byteLength(wire)).toBeLessThan(Buffer.byteLength(original));
+      expect(capToolResultContent(JSON.parse(original), { toolName, replay: true })).toBe(wire);
+      expect(JSON.stringify(raw)).toBe(original);
+      expect(capToolResultContent(raw, { toolName: 'other' })).toBe(original);
+      const failed = { ...raw, ok: false, error: 'conflict', rollbackFailed: ['a.ts'] };
+      expect(capToolResultContent(failed, { toolName })).toBe(JSON.stringify(failed));
+    }
+    for (const partial of [{ offset: 1 }, { size: 4 }, { fileSha256: 'different' }]) {
+      const raw = { ...write, ...partial };
+      expect(capToolResultContent(raw, { toolName: 'box_write_file' })).toBe(JSON.stringify(raw));
+    }
+  });
+
+  it('keeps the canonical Host path private on rejected edits, including a forced SHA mismatch', () => {
+    const guard = new FileObservationGuard();
+    const target = root + '/file.js';
+    const current = { existed: true, sha256: 'a'.repeat(64) };
+    const check = () => guard.checkWriteAllowed('bot', target, current, { requireReadBeforeEdit: true });
+    const unread = check();
+    guard.observe('bot', target, { partial: true });
+    const partial = check();
+    guard.observe('bot', target, { sha256: 'b'.repeat(64) });
+    const stale = check();
+    const conflict = guard.checkWriteAllowed('bot', target, current, { force: true, expectedSha256: 'c'.repeat(64) });
+    expect([unread, partial, stale, conflict].map(r => r.code))
+      .toEqual(['READ_BEFORE_EDIT', 'READ_BEFORE_EDIT', 'STALE_OBSERVATION', 'CONFLICT']);
+    for (const result of [unread, partial, stale, conflict]) {
+      expect(result.ok).toBe(false);
+      expect(result.error).not.toContain(root);
+    }
+  });
+
   it('distinguishes full glob pages from truncated results and propagates upstream byte caps', async () => {
     const dir = temporaryDirectory();
     const server = createHostServer({
@@ -67,6 +165,17 @@ describe('workspace tool results on the model wire', () => {
     expect(JSON.parse(wire)).toEqual({ ...raw, matchesRelativeToPath: true, matches: paths });
     const windows = { ...raw, path: 'C:\\repo', matches: ['C:\\repo\\a.txt'] };
     expect(JSON.parse(capToolResultContent(windows, { toolName: 'box_glob' })).matches).toEqual(['a.txt']);
+  });
+
+  it('normalizes only exact absolute single-file grep prefixes and keeps the numbered source intact', () => {
+    const path = root + '/events:42';
+    const numbered = `17:${path}:19:original`;
+    const raw = { ok: true, path, matches: [`${path}:${numbered}`, numbered, `${path}:other`, `${path}2:17:sibling`] };
+    const opts = { toolName: 'box_grep' };
+    expect(JSON.parse(capToolResultContent(raw, opts)).matches).toEqual([numbered, ...raw.matches.slice(1)]);
+    expect(raw.matches[0]).toBe(`${path}:${numbered}`);
+    const ambiguous = { ok: true, path: '17', matches: ['17:19:source'] };
+    expect(JSON.parse(capToolResultContent(ambiguous, opts))).toEqual(ambiguous);
   });
 
   it('retains every stat column, unfamiliar listing fields and ordered batch read receipts', () => {

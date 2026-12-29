@@ -3,12 +3,12 @@ import { modelSupportsNativeVision } from '../model-catalog.js';
 import { buildRokBotAppUiDirective } from './app-ui.js';
 import {
   CUA_DRIVER_BACKGROUND_PLAYBOOK, CUA_DRIVER_BACKGROUND_PLAYBOOK_ZH,
-  DESKTOP_CUA_PLAYBOOK, DESKTOP_CUA_PLAYBOOK_ZH, DUAL_BRAIN_FRONTDESK_DIRECTIVE,
-  frontdeskTaskProgressDirective, LOCAL_MODEL_IDENTITY_PROMPT_LINE, LOCAL_MODEL_IDENTITY_PROMPT_LINE_ZH,
+  DESKTOP_CUA_PLAYBOOK, DESKTOP_CUA_PLAYBOOK_ZH, DUAL_BRAIN_FRONTDESK_LINES,
+  frontdeskGuidance, frontdeskTaskProgressDirective, LOCAL_MODEL_IDENTITY_PROMPT_LINE, LOCAL_MODEL_IDENTITY_PROMPT_LINE_ZH,
   memoryAccessDirective, modelIdentityDirective, SPOTLIGHT_GUARD, taskProgressDirective, VOICE_CALL_DIRECTIVE,
 } from './directives.js';
 import { adaptBasePromptForExecutionEnv, replaceMarkdownSection } from './execution-env.js';
-import { buildDualBrainFrontdeskBasePrompt, PARENT_TOOL_REFERENCE } from './role-templates.js';
+import { buildDualBrainFrontdeskBasePrompt, PARENT_TOOL_REFERENCE, parentToolReferences } from './role-templates.js';
 import { bundledPrompt, type PromptSettingsStore } from './settings-store.js';
 import type { AssemblePromptParams, PromptLocale, PromptSection } from './types.js';
 
@@ -80,9 +80,12 @@ export function buildCohortSections(
     .replace(/\/+$/, '');
   const isDualBrainFrontdesk = role === 'parent' && params.dualBrainFrontdesk === true;
   const memPolicy = db.getAgentMemoryPolicy(speaker.id);
+  // The bot environment supplies the absolute path and access scope. Keep
+  // only the common virtual alias in the reusable Host instructions.
+  const env = params.boxMode === 'host' ? { ...params, boxWorkspaceRoot: undefined } : params;
   let baseContent: string;
   if (isDualBrainFrontdesk && basePrompt.revision === 0) {
-    baseContent = buildDualBrainFrontdeskBasePrompt(params, { publicUrl: hostPublicUrl || undefined, locale: promptLocale });
+    baseContent = buildDualBrainFrontdeskBasePrompt(env, { publicUrl: hostPublicUrl || undefined, locale: promptLocale });
   } else {
     baseContent =
       params.locale && params.locale !== basePrompt.locale && !basePrompt.modified
@@ -106,11 +109,14 @@ export function buildCohortSections(
     // Always adapt base prompt to live execution environment so both default and legacy/customized prompts stay accurate.
     // Customized dual-brain base prompts skip adaptation to avoid re-introducing non-frontdesk tool names.
     if (!isDualBrainFrontdesk) {
-      baseContent = adaptBasePromptForExecutionEnv(baseContent, role, params, { locale: promptLocale });
+      baseContent = adaptBasePromptForExecutionEnv(baseContent, role, env, { locale: promptLocale });
     }
   }
-  if (role === 'parent' && !basePrompt.modified && params.extraRuntimeSections?.some(s => s?.key === 'deferred_tools' && s.content?.trim())) {
-    baseContent = baseContent.replace(`\n${PARENT_TOOL_REFERENCE}`, '');
+  if (role === 'parent' && !basePrompt.modified && !isDualBrainFrontdesk) {
+    if (params.extraRuntimeSections?.some(s => s?.key === 'deferred_tools' && s.content?.trim())) {
+      baseContent = baseContent.replace(`\n${PARENT_TOOL_REFERENCE}`, '');
+    }
+    baseContent = parentToolReferences(baseContent, env);
   }
   // Learning can be disabled per bot. Keep manual profiles, explicit mounts,
   // custom instructions and note/history lookup independent of that setting.
@@ -159,7 +165,7 @@ export function buildCohortSections(
     sections.push({
       tier: 'cohort',
       key: 'dual_brain_frontdesk',
-      content: DUAL_BRAIN_FRONTDESK_DIRECTIVE,
+      content: frontdeskGuidance(DUAL_BRAIN_FRONTDESK_LINES, env),
     });
   }
 

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHostServer } from '../src/server/app.js';
-import type { AssemblePromptParams } from '../src/kernel/prompt-assembler.js';
+import { adaptBasePromptForExecutionEnv, type AssemblePromptParams } from '../src/kernel/prompt-assembler.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -30,6 +30,100 @@ afterEach(async () => {
 });
 
 describe('capability-aware system prompt', () => {
+  it('keeps isolated Host paths in the bot environment after the common tool catalog', () => {
+    const { assemble } = fixture();
+    const catalog = '## Additional tools\nReadNote';
+    for (const mode of [
+      { locale: 'zh' }, { dualBrainFrontdesk: true },
+      { role: 'computerUse', locale: 'en' }, { role: 'computerUse', locale: 'zh' },
+    ] as const) {
+      const scoped = (boxWorkspaceRoot: string) => assemble({
+        ...mode, boxWorkspaceRoot, extraRuntimeSections: [{ key: 'deferred_tools', content: catalog }],
+      });
+      const a = scoped('/projects/alpha');
+      const b = scoped('/projects/beta');
+      expect(a.prompt.split(catalog)[0]).toBe(b.prompt.split(catalog)[0]);
+      expect(a.prompt.split(catalog)[1]).toContain('/projects/alpha');
+      expect(b.prompt.split(catalog)[1]).toContain('/projects/beta');
+      expect(a.staticDigest).not.toBe(b.staticDigest);
+    }
+  });
+
+  it('keeps the permitted catalog in the shared prefix while tracking it as runtime context', () => {
+    const { assemble, speaker } = fixture();
+    const catalog = '## Additional tools\nReadNote';
+    const scoped = (name: string, content = catalog) => assemble({
+      speaker: { ...speaker, name }, boxWorkspaceRoot: '/projects/' + name,
+      extraRuntimeSections: [
+        { key: 'working_state', content: 'Working on ' + name },
+        { key: 'deferred_tools', content },
+      ],
+    });
+    const a = scoped('alpha');
+    const b = scoped('beta');
+    const end = a.prompt.indexOf(catalog) + catalog.length;
+    expect(end).toBeGreaterThan(catalog.length);
+    expect(a.prompt.slice(0, end)).toBe(b.prompt.slice(0, end));
+    expect(a.prompt.slice(end)).toContain('/projects/alpha');
+    expect(b.prompt.slice(end)).toContain('Working on beta');
+    expect(a.prompt.split(catalog)).toHaveLength(2);
+    const changed = scoped('alpha', catalog + ' WriteNote');
+    expect(changed.staticDigest).toBe(a.staticDigest);
+    expect(changed.runtimeContext.digest).not.toBe(a.runtimeContext.digest);
+  });
+
+  it('guides file-only repairs without suggesting command discovery or changing custom coding rules', () => {
+    const { server, assemble } = fixture();
+    const permittedTools = ['box_read_files', 'box_apply_edits', 'box_edit_file'].map(name => ({ name }));
+    const { prompt } = assemble({ permittedTools });
+    expect(prompt).toContain('Read known paths directly');
+    expect(prompt).toMatch(/Batch source and relevant tests.*box_read_files/);
+    expect(prompt).toMatch(/one `box_apply_edits`.*within one file/);
+    expect(prompt).toContain('Disclose unrun tests');
+    expect(prompt).toContain('unless exact output is required');
+    expect(prompt).toContain('Skip redundant rereads');
+    expect(prompt).toContain('Summarize edits unless asked for code');
+    expect(prompt).not.toContain('Use `box_grep` first');
+    expect(prompt).toContain('Commit or open PRs only on request');
+    expect(prompt).not.toContain('Clone/fetch');
+    const zh = assemble({ locale: 'zh', permittedTools }).prompt;
+    expect(zh).toContain('同一文件多处');
+    expect(zh).toContain('说明未运行的测试');
+    expect(zh).toContain('除非限定精确输出');
+    expect(zh).toContain('勿重复读取已确认的改动');
+    expect(zh).not.toContain('按需克隆');
+    const searchable = [...permittedTools, { name: 'box_grep' }];
+    expect(assemble({ permittedTools: searchable }).prompt).toContain('Use `box_grep` first for logs or large files, even at known paths');
+    expect(assemble({ locale: 'zh', permittedTools: searchable }).prompt).toContain('日志、大文件即使路径已知也先用 `box_grep`');
+    expect(assemble({ permittedTools: [{ name: 'box_exec' }] }).prompt).toContain('Clone/fetch');
+    server.kernel.prompts.settingsStore.save('parent', { content: '## 7. Code changes\nPreserve local conventions.' });
+    expect(assemble({ permittedTools }).prompt).toContain('Preserve local conventions.');
+  });
+
+  it('keeps unavailable diagnostics, loaders and worker instructions out of bundled prompts', () => {
+    const { assemble } = fixture();
+    const names = ['HostSystemInfo', 'DispatchWorkerTask', 'ToolSearch'];
+    const permittedTools = names.map(name => ({ name, source: 'connector' as const }));
+    const extraRuntimeSections = [{ key: 'deferred_tools', content: 'Load via ToolSearch' }];
+    for (const mode of [{ locale: 'en' }, { locale: 'zh' }, { dualBrainFrontdesk: true }] as const) {
+      const { prompt } = assemble({ ...mode, permittedTools, extraRuntimeSections });
+      for (const name of names) expect(prompt).not.toContain(name);
+    }
+    const frontdesk = assemble({ dualBrainFrontdesk: true, permittedTools: names.map(name => ({ name })) });
+    for (const name of names) expect(frontdesk.prompt).toContain(name);
+    const noDiagnostics = assemble({ dualBrainFrontdesk: true, permittedTools: [{ name: 'ToolSearch' }] });
+    expect(noDiagnostics.prompt).toContain('ToolSearch');
+    expect(noDiagnostics.prompt).not.toMatch(/HostSystemInfo|DispatchWorkerTask/);
+  });
+
+  it('does not reintroduce disabled diagnostics while adapting legacy no-Box guidance', () => {
+    const legacy = '- **Rich outputs, plugins, web & host diagnostics**: old instructions';
+    const adapt = (permittedTools: { name: string }[]) =>
+      adaptBasePromptForExecutionEnv(legacy, 'parent', { boxMode: 'none', permittedTools });
+    expect(adapt([])).not.toContain('HostSystemInfo');
+    expect(adapt([{ name: 'HostSystemInfo' }])).toContain('HostSystemInfo');
+  });
+
   it('keeps one Host environment and guard, and only suggests permitted batch operations in section 7', () => {
     const { assemble } = fixture();
     const { prompt, sections } = assemble({
