@@ -431,6 +431,8 @@ private final class ChatUIState {
     var suppressSuggestionsUntilRefocus: Bool = false
     var showSuggestionSkeletons: Bool = false
     var dismissedMatchDraft: String? = nil
+    var undoSuggestionSnapshot: (previous: String, filled: String)? = nil
+    var removedSuggestionTexts: Set<String> = []
     var isHoldDictating: Bool = false
     var isDictationLocked: Bool = false
     var dictationDragTranslation: CGSize = .zero
@@ -826,11 +828,12 @@ private final class ChatScreenController {
                 }
             }
         }
-        return out
+        return out.filter { !ui.removedSuggestionTexts.contains($0.text) }
     }
 
     var localMatchChips: [ComposerSuggestionChip] {
         guard ui.suggestionSettings.enabled, ui.suggestionSettings.localCompletionEnabled else { return [] }
+        if ui.undoSuggestionSnapshot?.filled == vm.composerText, !vm.composerText.isEmpty { return [] }
         let q = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, effectiveGhostCompletion.isEmpty else { return [] }
         var pool: [String] = []
@@ -845,7 +848,7 @@ private final class ChatScreenController {
         var fuzzy: [String] = []
         for cand in pool {
             let lowerC = cand.lowercased()
-            if lowerC == lowerQ { continue }
+            if lowerC == lowerQ || ui.removedSuggestionTexts.contains(cand) { continue }
             if lowerC.hasPrefix(lowerQ) { prefix.append(cand) }
             else if lowerC.contains(lowerQ) { substr.append(cand) }
             else if isOrderedFuzzyMatch(query: lowerQ, target: lowerC) { fuzzy.append(cand) }
@@ -855,6 +858,11 @@ private final class ChatScreenController {
         }
     }
 
+    var isShowingFilledSuggestion: Bool {
+        guard let snap = ui.undoSuggestionSnapshot else { return false }
+        return !vm.composerText.isEmpty && snap.filled == vm.composerText
+    }
+
     var hasFloatingComposerOverlay: Bool {
         let showGhost = !effectiveGhostCompletion.isEmpty && !ui.isEditingMessage
         let showStrip = !ui.isEditingMessage && shouldShowSuggestionsStrip
@@ -862,12 +870,83 @@ private final class ChatScreenController {
     }
 
     var shouldShowSuggestionsStrip: Bool {
-        guard ui.composerFocused, !ui.suppressSuggestionsUntilRefocus, activeMentionTrigger == nil else { return false }
-        if vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        guard ui.composerFocused, !ui.suppressSuggestionsUntilRefocus, activeMentionTrigger == nil, activeSlashQuery == nil else { return false }
+        if isShowingFilledSuggestion || vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let showShimmer = ui.showSuggestionSkeletons && ui.suggestionSettings.aiEnabled && !isAgentActiveRunning && !vm.entries.isEmpty
             return !vm.isSuggestionsDismissed && ui.suggestionSettings.enabled && (!emptyModeChips.isEmpty || showShimmer)
         }
         return vm.composerText != ui.dismissedMatchDraft && !localMatchChips.isEmpty
+    }
+
+    func handleSuggestionChipTap(_ chip: ComposerSuggestionChip) {
+        if chip.kind == .phrase {
+            RokBotHaptics.lightClick()
+            sendSuggestionChipDirectly(chip)
+        } else {
+            RokBotHaptics.tick()
+            fillSuggestionChip(chip)
+        }
+    }
+
+    func fillSuggestionChip(_ chip: ComposerSuggestionChip) {
+        let cur = vm.composerText
+        let undoBase = (ui.undoSuggestionSnapshot?.filled == cur) ? (ui.undoSuggestionSnapshot?.previous ?? cur) : cur
+        ui.undoSuggestionSnapshot = (previous: undoBase, filled: chip.text)
+        if chip.kind != .localMatch && chip.kind != .phrase {
+            if let matched = vm.suggestions.first(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == chip.text }) {
+                vm.tapSuggestion(matched)
+            } else {
+                vm.composerText = chip.text
+            }
+        } else {
+            vm.composerText = chip.text
+        }
+        ui.composerCaretOffset = (chip.text as NSString).length
+        ui.composerFocused = true
+    }
+
+    func sendSuggestionChipDirectly(_ chip: ComposerSuggestionChip) {
+        ui.undoSuggestionSnapshot = nil
+        ui.suppressSuggestionsUntilRefocus = true
+        if chip.kind != .localMatch && chip.kind != .phrase {
+            if let matched = vm.suggestions.first(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == chip.text }) {
+                vm.tapSuggestion(matched)
+            } else {
+                vm.composerText = chip.text
+            }
+        } else {
+            vm.composerText = chip.text
+        }
+        sendAndScrollToBottom()
+    }
+
+    func undoFilledSuggestion() {
+        guard let snap = ui.undoSuggestionSnapshot else { return }
+        ui.undoSuggestionSnapshot = nil
+        vm.composerText = snap.previous
+        ui.composerCaretOffset = (snap.previous as NSString).length
+        ui.composerFocused = true
+    }
+
+    func removeSingleSuggestionChip(_ chip: ComposerSuggestionChip) {
+        ui.removedSuggestionTexts.insert(chip.text)
+        if ui.undoSuggestionSnapshot?.filled == chip.text {
+            ui.undoSuggestionSnapshot = nil
+        }
+        if chip.kind != .localMatch {
+            let shown = emptyModeChips.map(\.text)
+            vm.dismissSingleSuggestion(chip.text, shown: shown)
+        }
+    }
+
+    func refreshSuggestionsBatch() {
+        ui.removedSuggestionTexts.removeAll()
+        let exclude = vm.suggestions
+            .filter { $0.kind != "phrase" && $0.kind != "quick_phrase" }
+            .map(\.text)
+        Task {
+            await vm.loadSuggestionsIfNeeded(force: true, isPrefetch: false, refresh: true, excludeSuggestions: exclude)
+        }
     }
 
     var isComposerTextSingleLine: Bool {
@@ -1848,6 +1927,17 @@ private struct ChatLifecycleHostView: View {
                         title: "Canvas",
                         inlineHTML: nil
                     )
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .rokbotSuggestionSettingsDidUpdate)) { note in
+                if let updated = note.object as? SuggestionSettings {
+                    ui.suggestionSettings = updated
+                    vm.suggestionSettings = updated
+                }
+            }
+            .onChange(of: vm.suggestionSettings.displayStyle) { _, newStyle in
+                if ui.suggestionSettings.displayStyle != newStyle {
+                    ui.suggestionSettings.displayStyle = newStyle
                 }
             }
             .task(id: controller.agentId) {
@@ -4335,116 +4425,386 @@ private struct ChatSuggestionsStripView: View {
     let controller: ChatScreenController
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
+    @State private var stripSwipeOffsetY: CGFloat = 0
 
     var body: some View {
         if controller.shouldShowSuggestionsStrip {
             let vm = controller.vm
             let ui = controller.ui
-            let isTypingMode = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let isTypingMode = !controller.isShowingFilledSuggestion && !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let chips = isTypingMode ? controller.localMatchChips : controller.emptyModeChips
-            let showShimmer = !isTypingMode && ui.showSuggestionSkeletons && ui.suggestionSettings.aiEnabled && !controller.isAgentActiveRunning && !vm.entries.isEmpty
+            let showShimmer = !isTypingMode && (ui.showSuggestionSkeletons || vm.isSuggestionsLoading) && ui.suggestionSettings.aiEnabled && !controller.isAgentActiveRunning && !vm.entries.isEmpty
+            let isStripMode = ui.suggestionSettings.displayStyle == "strip"
 
-            HStack(spacing: 6) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(chips) { chip in
-                            ChatSuggestionPillView(controller: controller, chip: chip, palette: p)
-                        }
-                        if showShimmer {
-                            ForEach([CGFloat(84), CGFloat(112), CGFloat(68)], id: \.self) { w in
-                                Capsule()
-                                    .fill(p.bgSurface2)
-                                    .frame(width: w, height: 28)
-                                    .opacity(0.65)
+            if isStripMode {
+                HStack(spacing: 6) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            if showShimmer && chips.isEmpty {
+                                ForEach([CGFloat(84), CGFloat(112), CGFloat(68)], id: \.self) { w in
+                                    Capsule()
+                                        .fill(p.bgSurface2)
+                                        .frame(width: w, height: 28)
+                                        .opacity(0.65)
+                                }
+                            } else {
+                                ForEach(chips) { chip in
+                                    let isFilled = ui.undoSuggestionSnapshot?.filled == chip.text && vm.composerText == chip.text
+                                    Button {
+                                        controller.handleSuggestionChipTap(chip)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if isFilled {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 10.5, weight: .semibold))
+                                                    .foregroundStyle(p.blueAccent)
+                                            } else if chip.kind == .phrase {
+                                                Image(systemName: "bolt")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                    .foregroundStyle(p.blueAccent)
+                                            } else if chip.kind == .ai {
+                                                Image(systemName: "sparkles")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                    .foregroundStyle(p.textMuted)
+                                            }
+                                            Text(chip.text)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(p.textPrimary)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 11)
+                                        .frame(height: 28)
+                                        .background(isFilled ? p.blueAccent.opacity(0.14) : p.bgCard)
+                                        .clipShape(Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .stroke(isFilled ? p.blueAccent.opacity(0.6) : p.border, lineWidth: RokBotSize.border)
+                                        )
+                                        .frame(maxWidth: 220)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                         }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 2)
                     }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 4)
-                }
 
-                Button {
-                    RokBotHaptics.tick()
-                    if isTypingMode {
-                        ui.dismissedMatchDraft = vm.composerText
-                    } else {
-                        ui.suppressSuggestionsUntilRefocus = true
-                        vm.dismissSuggestions()
+                    HStack(spacing: 4) {
+                        if ui.undoSuggestionSnapshot != nil {
+                            Button {
+                                RokBotHaptics.tick()
+                                controller.undoFilledSuggestion()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(L10n.t("撤销", "Undo"))
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(p.textSecondary)
+                                .padding(.horizontal, 8)
+                                .frame(height: 24)
+                                .background(p.bgCard)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if !isTypingMode && !chips.isEmpty {
+                            Button {
+                                RokBotHaptics.tick()
+                                controller.refreshSuggestionsBatch()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(p.textMuted)
+                                    .frame(width: 24, height: 24)
+                                    .background(p.bgCard)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isSuggestionsLoading)
+                        }
+                        Button {
+                            RokBotHaptics.tick()
+                            if isTypingMode {
+                                ui.dismissedMatchDraft = vm.composerText
+                            } else {
+                                ui.suppressSuggestionsUntilRefocus = true
+                                vm.dismissSuggestions()
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(p.textMuted)
+                                .frame(width: 24, height: 24)
+                                .background(p.bgCard)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(p.border, lineWidth: RokBotSize.border))
+                        }
+                        .buttonStyle(.plain)
                     }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(p.textMuted)
-                        .frame(width: 24, height: 24)
+                    .padding(.trailing, 12)
                 }
-                .buttonStyle(.plain)
-                .padding(.trailing, 12)
+                .frame(minHeight: 36)
+                .offset(y: stripSwipeOffsetY)
+                .opacity(Double(max(0.45, 1.0 - stripSwipeOffsetY / 48.0)))
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { val in
+                            if val.translation.height > 6 && val.translation.height > abs(val.translation.width) * 1.4 {
+                                stripSwipeOffsetY = min(30, val.translation.height - 6)
+                            }
+                        }
+                        .onEnded { val in
+                            if val.translation.height > 24 && val.translation.height > abs(val.translation.width) * 1.4 {
+                                RokBotHaptics.tick()
+                                if isTypingMode {
+                                    ui.dismissedMatchDraft = vm.composerText
+                                } else {
+                                    ui.suppressSuggestionsUntilRefocus = true
+                                    vm.dismissSuggestions()
+                                }
+                            }
+                            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                                stripSwipeOffsetY = 0
+                            }
+                        }
+                )
+            } else {
+                let optionsListContent = VStack(spacing: 2) {
+                if showShimmer && chips.isEmpty {
+                    ForEach([CGFloat(0.78), CGFloat(0.60), CGFloat(0.84)], id: \.self) { frac in
+                        GeometryReader { geo in
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(p.bgSurface2)
+                                .frame(width: geo.size.width * frac, height: 26)
+                                .opacity(0.65)
+                        }
+                        .frame(height: 28)
+                        .padding(.horizontal, 6)
+                    }
+                } else {
+                    ForEach(chips) { chip in
+                        ChatSuggestionSelectRowView(controller: controller, chip: chip, palette: p)
+                    }
+                }
             }
-            .frame(height: 36)
+            .padding(4)
+
+            VStack(spacing: 0) {
+                // Slim micro-header (swipe down to dismiss)
+                HStack(spacing: 6) {
+                    Text(isTypingMode ? L10n.t("匹配建议", "Matches") : L10n.t("智能建议", "Suggestions"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.textMuted)
+                    Spacer(minLength: 0)
+                    if ui.undoSuggestionSnapshot != nil {
+                        Button {
+                            RokBotHaptics.tick()
+                            controller.undoFilledSuggestion()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(L10n.t("撤销", "Undo"))
+                                    .font(.system(size: 11, weight: .medium))
+                            }
+                            .foregroundStyle(p.textSecondary)
+                            .padding(.horizontal, 6)
+                            .frame(height: 22)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if !isTypingMode && !chips.isEmpty {
+                        Button {
+                            RokBotHaptics.tick()
+                            controller.refreshSuggestionsBatch()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(p.textMuted)
+                                .frame(width: 24, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.isSuggestionsLoading)
+                        .accessibilityLabel(L10n.t("换一批建议", "Refresh suggestions"))
+                    }
+                    Button {
+                        RokBotHaptics.tick()
+                        if isTypingMode {
+                            ui.dismissedMatchDraft = vm.composerText
+                        } else {
+                            ui.suppressSuggestionsUntilRefocus = true
+                            vm.dismissSuggestions()
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(p.textMuted)
+                            .frame(width: 24, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("关闭建议", "Dismiss suggestions"))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { val in
+                            if val.translation.height > 6 && val.translation.height > abs(val.translation.width) * 1.4 {
+                                stripSwipeOffsetY = min(30, val.translation.height - 6)
+                            }
+                        }
+                        .onEnded { val in
+                            if val.translation.height > 24 && val.translation.height > abs(val.translation.width) * 1.4 {
+                                RokBotHaptics.tick()
+                                if isTypingMode {
+                                    ui.dismissedMatchDraft = vm.composerText
+                                } else {
+                                    ui.suppressSuggestionsUntilRefocus = true
+                                    vm.dismissSuggestions()
+                                }
+                            }
+                            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                                stripSwipeOffsetY = 0
+                            }
+                        }
+                )
+
+                Rectangle()
+                    .fill(p.border.opacity(0.45))
+                    .frame(height: 0.5)
+
+                ViewThatFits(in: .vertical) {
+                    optionsListContent
+                    ScrollView(.vertical, showsIndicators: false) {
+                        optionsListContent
+                    }
+                    .frame(maxHeight: 216)
+                }
+            }
+            .background(p.bgCard.opacity(0.97))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(p.border.opacity(0.85), lineWidth: RokBotSize.border)
+            )
+            .shadow(color: p.shadowAmbient.opacity(0.75), radius: 8, y: 2)
+            .offset(y: stripSwipeOffsetY)
+            .opacity(Double(max(0.45, 1.0 - stripSwipeOffsetY / 48.0)))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
+            }
         }
     }
 }
 
-private struct ChatSuggestionPillView: View {
+private struct ChatSuggestionSelectRowView: View {
     let controller: ChatScreenController
     let chip: ComposerSuggestionChip
     let palette: RokBotPalette
     private var p: RokBotPalette { palette }
+    @State private var swipeLeftOffsetX: CGFloat = 0
 
     var body: some View {
         let vm = controller.vm
         let ui = controller.ui
-        let isPhrase = chip.kind == .phrase
-        let isLocal = chip.kind == .localMatch
-        let iconName: String? = switch chip.kind {
-        case .phrase: "bolt"
-        case .ai: "sparkles"
-        case .frequent: "clock.arrow.circlepath"
-        case .localMatch: nil
-        }
+        let isFilled = ui.undoSuggestionSnapshot?.filled == chip.text && vm.composerText == chip.text
+        let iconName: String? = {
+            if isFilled { return "checkmark" }
+            switch chip.kind {
+            case .phrase: return "bolt"
+            case .ai: return "sparkles"
+            case .frequent: return "clock.arrow.circlepath"
+            case .localMatch: return nil
+            }
+        }()
 
-        HStack(spacing: 5) {
-            if let iconName {
-                Image(systemName: iconName)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(p.textSecondary)
-            }
-            Text(chip.text)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(p.textPrimary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 11)
-        .frame(height: 29)
-        .frame(maxWidth: 210)
-        .background(p.bgCard)
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(p.border, lineWidth: RokBotSize.border))
-        .contentShape(Capsule())
-        .onTapGesture {
-            RokBotHaptics.tick()
-            if isLocal {
-                vm.composerText = chip.text
-            } else if isPhrase {
-                ui.suppressSuggestionsUntilRefocus = true
-                vm.composerText = chip.text
-                controller.sendAndScrollToBottom()
-            } else {
-                ui.suppressSuggestionsUntilRefocus = true
-                if let matched = vm.suggestions.first(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == chip.text }) {
-                    vm.tapSuggestion(matched)
-                } else {
-                    vm.composerText = chip.text
+        HStack(alignment: .top, spacing: 8) {
+            Button {
+                controller.handleSuggestionChipTap(chip)
+            } label: {
+                HStack(alignment: .top, spacing: 7) {
+                    if let iconName {
+                        Image(systemName: iconName)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle((isFilled || chip.kind == .phrase) ? p.blueAccent : p.textMuted)
+                            .padding(.top, 3)
+                    }
+                    Text(chip.text)
+                        .font(.system(size: 13.5, weight: isFilled ? .medium : .regular))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                controller.sendAndScrollToBottom()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 2) {
+                if chip.kind != .phrase {
+                    Button {
+                        RokBotHaptics.lightClick()
+                        controller.sendSuggestionChipDirectly(chip)
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.textMuted.opacity(0.75))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("直接发送", "Send directly"))
+                }
+
+                Button {
+                    RokBotHaptics.tick()
+                    controller.removeSingleSuggestionChip(chip)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted.opacity(0.65))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.t("移除此建议", "Remove suggestion"))
             }
         }
-        .onLongPressGesture(minimumDuration: 0.4) {
-            RokBotHaptics.lightClick()
-            ui.suppressSuggestionsUntilRefocus = true
-            vm.composerText = chip.text
-            ui.composerFocused = true
-        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(isFilled ? p.blueAccent.opacity(0.12) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .offset(x: swipeLeftOffsetX)
+        .opacity(Double(max(0.35, 1.0 + swipeLeftOffsetX / 52.0)))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { val in
+                    let left = -val.translation.width
+                    if left > 8 && left > abs(val.translation.height) * 1.4 {
+                        swipeLeftOffsetX = -min(48, left - 8)
+                    }
+                }
+                .onEnded { val in
+                    let left = -val.translation.width
+                    if left > 34 && abs(val.translation.width) > abs(val.translation.height) * 1.4 {
+                        RokBotHaptics.tick()
+                        controller.removeSingleSuggestionChip(chip)
+                    }
+                    withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) {
+                        swipeLeftOffsetX = 0
+                    }
+                }
+        )
     }
 }
 

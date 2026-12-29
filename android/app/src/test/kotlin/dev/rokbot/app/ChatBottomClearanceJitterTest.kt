@@ -3,6 +3,7 @@ package dev.rokbot.app
 import dev.rokbot.app.ui.chat.ChatTranscriptLayoutRules
 import dev.rokbot.app.ui.chat.FloatingSuggestionSwipeAction
 import dev.rokbot.app.ui.chat.evaluateFloatingSuggestionSwipeDismiss
+import dev.rokbot.app.ui.chat.evaluateSuggestionRowSwipeRemove
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -133,6 +134,51 @@ class ChatBottomClearanceJitterTest {
         )
         assertEquals(FloatingSuggestionSwipeAction.DISMISS, dismissRelease.action)
         assertEquals(0f, dismissRelease.alpha)
+    }
+
+    @Test
+    fun `suggestion row left swipe removes individual option while yielding to vertical scroll and right swipe`() {
+        val slop = 12f
+        val threshold = 48f
+
+        val vertical = evaluateSuggestionRowSwipeRemove(
+            totalDxPx = -20f,
+            totalDyPx = 40f,
+            touchSlopPx = slop,
+            removeThresholdPx = threshold,
+            released = true
+        )
+        assertEquals(FloatingSuggestionSwipeAction.NONE, vertical.action)
+
+        val right = evaluateSuggestionRowSwipeRemove(
+            totalDxPx = 60f,
+            totalDyPx = 2f,
+            touchSlopPx = slop,
+            removeThresholdPx = threshold,
+            released = true
+        )
+        assertEquals(FloatingSuggestionSwipeAction.NONE, right.action)
+
+        val dragging = evaluateSuggestionRowSwipeRemove(
+            totalDxPx = -40f,
+            totalDyPx = 4f,
+            touchSlopPx = slop,
+            removeThresholdPx = threshold,
+            released = false
+        )
+        assertEquals(FloatingSuggestionSwipeAction.DRAGGING, dragging.action)
+        assertTrue(dragging.translationXPx < 0f)
+        assertTrue(dragging.alpha in 0.35f..0.99f)
+
+        val remove = evaluateSuggestionRowSwipeRemove(
+            totalDxPx = -75f,
+            totalDyPx = 4f,
+            touchSlopPx = slop,
+            removeThresholdPx = threshold,
+            released = true
+        )
+        assertEquals(FloatingSuggestionSwipeAction.DISMISS, remove.action)
+        assertEquals(0f, remove.alpha)
     }
 
     @Test
