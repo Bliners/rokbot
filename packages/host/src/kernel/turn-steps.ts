@@ -250,6 +250,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
             ...(stepEffortOverride ? { effort: stepEffortOverride } : {}),
             signal: stepSignal,
             retryBudget: isHiddenTurn ? 'background' : 'interactive',
+            onToolCallStart: (name) => stream.onToolCallStart(name),
             metadata: {
               agentId: convId,
               botId: speaker.id,
