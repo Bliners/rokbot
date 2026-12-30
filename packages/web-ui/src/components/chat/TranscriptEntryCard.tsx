@@ -3689,6 +3689,7 @@ const MessageEntryBubble: React.FC<MessageEntryBubbleProps> = ({
             <AudioWaveformBubble
               key={idx}
               src={streamUrl}
+              liveStreamUrl={att.liveStreamUrl ? api.transport.assetUrl(att.liveStreamUrl) : undefined}
               name={att.name}
               isUser={isUser}
               durationMs={att.durationMs}

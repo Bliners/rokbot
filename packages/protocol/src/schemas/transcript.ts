@@ -65,6 +65,7 @@ export const TranscriptAttachmentSchema = z
     caption: z.string().optional(),
     audioStatus: z.enum(['synthesizing', 'ready', 'failed']).optional(),
     audioError: z.string().optional(),
+    liveStreamUrl: z.string().optional(),
   })
   .passthrough();
 export type TranscriptAttachment = z.infer<typeof TranscriptAttachmentSchema>;

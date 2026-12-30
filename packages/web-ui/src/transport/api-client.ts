@@ -4654,6 +4654,30 @@ export class RokBotApi {
     return r.data;
   }
 
+  async createSpeechStream(
+    text: string,
+    agentId?: string,
+    voiceId?: string,
+    speed?: number,
+  ): Promise<{ ok?: boolean; streamUrl: string; mimeType?: string; expiresAtMs?: number }> {
+    const r = await this.transport.request<{
+      ok?: boolean;
+      streamUrl: string;
+      mimeType?: string;
+      expiresAtMs?: number;
+    }>({
+      method: 'POST',
+      path: '/local/audio/speech/stream',
+      body: {
+        text,
+        ...(agentId ? { agentId } : {}),
+        ...(voiceId ? { voiceId } : {}),
+        ...(speed !== undefined ? { speed } : {}),
+      },
+    });
+    return r.data;
+  }
+
   async createVoiceSession(
     agentId: string,
     audioProcessing: 'legacy' | 'native-aec-v1' = 'legacy',
@@ -4737,6 +4761,36 @@ export class RokBotApi {
     const r = await this.transport.request<VoiceReplayResponse>({
       method: 'POST',
       path: '/local/voice/replay',
+      body,
+      timeoutMs: 60_000,
+    });
+    return r.data;
+  }
+
+  async createVoiceReplayStream(body: {
+    agentId: string;
+    speaker: 'user' | 'assistant';
+    text: string;
+    voice?: VoicePreference;
+    callId?: string;
+  }): Promise<{
+    ok?: boolean;
+    streamUrl: string;
+    mimeType?: string;
+    source?: 'cache' | 'tts';
+    durationMs?: number;
+    expiresAtMs?: number;
+  }> {
+    const r = await this.transport.request<{
+      ok?: boolean;
+      streamUrl: string;
+      mimeType?: string;
+      source?: 'cache' | 'tts';
+      durationMs?: number;
+      expiresAtMs?: number;
+    }>({
+      method: 'POST',
+      path: '/local/voice/replay/stream',
       body,
       timeoutMs: 60_000,
     });
