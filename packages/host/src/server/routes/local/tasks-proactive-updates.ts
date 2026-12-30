@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { parseAcceptLanguageHeader } from '@rokbot/protocol';
 
 import { ProactiveEngine } from '../../../kernel/proactive.js';
+import { hasHarmonyDevice, recentHarmonyRuns } from '../../../storage/harmony-runs.js';
 
 import { badRequest, forbidden, HttpError, notFound, readBody, readJson, sendJson } from '../../../util/http.js';
 import { newToken, uuid } from '../../../util/ids.js';
@@ -15,10 +16,11 @@ import { DEFAULT_PROACTIVE_DEFAULTS, mapCanonicalProactiveMode, readProactiveBot
 
 export async function handleLocalTasksProactiveUpdatesRoutes(ctx: LocalRouteContext): Promise<boolean> {
   const { req, res, url, pathname, method, auth, deps, origin } = ctx;
+  const harmony = auth.device?.platform === 'harmonyos' || auth.device?.clientKind === 'harmonyos';
 
   /* ------------------------- 66-72. Tasks & Proactive ------------------------- */
   if (pathname === '/local/tasks/overview' && method === 'GET') {
-    const allItems = deps.db.getTasksOverview(auth.user.id, auth.user.role);
+    const allItems = deps.db.getTasksOverview(auth.user.id, auth.user.role, harmony);
     const filter = (url.searchParams.get('filter') ?? '').toLowerCase();
     const agentId = url.searchParams.get('agentId') ?? '';
     const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
@@ -39,7 +41,15 @@ export async function handleLocalTasksProactiveUpdatesRoutes(ctx: LocalRouteCont
     const agentId = decodeURIComponent(tasksMatch[1]!);
     const rec = deps.auth.assertAgentAccess(auth, agentId);
     if (!tasksMatch[2] && method === 'GET') {
-      sendJson(res, 200, { ok: true, snapshot: deps.db.getAgentProgressSnapshot(agentId) });
+      const snapshot = deps.db.getAgentProgressSnapshot(agentId);
+      const history = harmony && url.searchParams.get('history') === '1' && hasHarmonyDevice(deps.db, rec.ownerUserId);
+      sendJson(res, 200, {
+        ok: true,
+        snapshot: snapshot && history ? {
+          ...snapshot,
+          recentRuns: recentHarmonyRuns(deps.db, agentId).filter((run) => run.state === 'ended').slice(0, 20),
+        } : snapshot,
+      });
       return true;
     }
     if (tasksMatch[2] === '/mutate' && method === 'POST') {

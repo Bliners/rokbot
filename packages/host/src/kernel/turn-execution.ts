@@ -256,7 +256,7 @@ export async function runTurn(
         : {}),
     ...(shouldUnread ? { hasUnread: true, unreadCount: (latest?.unreadCount ?? 0) + 1 } : {}),
     ...(shouldAdvanceViewedForSilentRead ? { lastViewedAtMs: Math.max(latest!.lastViewedAtMs ?? 0, endMs) } : {}),
-  });
+  }, status === 'error' ? 'failed' : status === 'completed' ? 'completed' : 'interrupted');
   const syncedFinal = deps.syncActiveProgress(agentId) ?? finalRec;
 
   if (syncedFinal) {

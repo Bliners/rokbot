@@ -3,6 +3,8 @@ import type { AuthContext } from '../auth/service.js';
 import { sendJson } from '../util/http.js';
 import type { LocalDeps } from './route-deps.js';
 import { handleR24ParityRoute } from './r24-routes.js';
+import { handleHarmonyLocal } from './harmony-local.js';
+import { handleHarmonyUpdate } from './harmony-updates.js';
 import { HOST_VERSION } from './rpc.js';
 import { detectCanvasRequiredConnectors, type LocalRouteContext } from './routes/local/helpers.js';
 import { handleLocalModelContextRoutes } from './routes/local/model-context.js';
@@ -61,7 +63,9 @@ export async function handleLocalRoute(
     return true;
   }
 
-  if (await handleR24ParityRoute(req, res, url, pathname, method, origin, auth, deps)) {
+  if (handleHarmonyUpdate(req, res, url, origin, deps.db) ||
+      await handleR24ParityRoute(req, res, url, pathname, method, origin, auth, deps) ||
+      await handleHarmonyLocal(req, res, url, auth, deps)) {
     return true;
   }
 

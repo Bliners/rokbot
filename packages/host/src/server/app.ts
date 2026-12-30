@@ -296,7 +296,8 @@ export class HostServer {
       resetEmergencyStop: () => hostCuaExecutor.resetEmergencyStop(),
     });
     this.attachments = new AttachmentService(this.db);
-    this.push = new PushDispatcher(this.db, opts.fetchImpl);
+    this.push = new PushDispatcher(this.db, opts.fetchImpl, undefined, undefined,
+      (deviceId) => this.bus.isDeviceForeground(deviceId));
     this.kernel = new AgentKernel(
       this.db,
       this.bus,
