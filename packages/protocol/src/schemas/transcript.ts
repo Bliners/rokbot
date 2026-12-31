@@ -438,6 +438,7 @@ export const SendPromptResponseSchema = z.object({
   accepted: z.boolean(),
   nonce: z.string().optional(),
   messageId: z.string().optional(),
+  entries: z.array(z.unknown()).optional(),
 }).passthrough();
 export type SendPromptResponse = z.infer<typeof SendPromptResponseSchema>;
 

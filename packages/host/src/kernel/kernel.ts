@@ -675,7 +675,7 @@ export class AgentKernel {
     return this.agentMessages.sendAgentMessage(params);
   }
 
-  sendPrompt(input: SendPromptInput): { accepted: true } {
+  sendPrompt(input: SendPromptInput): { accepted: true; entries?: TolerantTranscriptEntry[] } {
     return dispatchPrompt({
       db: this.db, bus: this.bus, turns: this.turns,
       pendingWorkLedger: this.pendingWorkLedger, turnSteer: this.turnSteer,
@@ -743,7 +743,7 @@ export class AgentKernel {
     }, agentId, userId, promptText, opts);
   }
 
-  getPromptAcceptanceStatus(clientNonce: string, userId: string, agentId?: string): { accepted: boolean } | null {
+  getPromptAcceptanceStatus(clientNonce: string, userId: string, agentId?: string): { accepted: boolean; entries?: TolerantTranscriptEntry[] } | null {
     return promptAcceptanceStatus(this.db, clientNonce, userId, agentId);
   }
 

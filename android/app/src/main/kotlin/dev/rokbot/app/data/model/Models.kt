@@ -616,7 +616,8 @@ data class TranscriptWindowResponse(
 data class SendPromptResponse(
     val accepted: Boolean = true,
     val nonce: String? = null,
-    val messageId: String? = null
+    val messageId: String? = null,
+    val entries: List<TranscriptEntry> = emptyList()
 )
 
 @Serializable
