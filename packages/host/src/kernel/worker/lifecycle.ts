@@ -213,6 +213,7 @@ export class WorkerSession {
         ...(params.targetUserEntryId ? { targetUserEntryId: params.targetUserEntryId } : {}),
         ...(params.targetUserSeq ? { targetUserSeq: params.targetUserSeq } : {}),
         ...(params.targetUserPrompt ? { targetUserPrompt: params.targetUserPrompt } : {}),
+        ...(params.originRequestIds?.length ? { originRequestIds: params.originRequestIds } : {}),
       },
       execute,
     );

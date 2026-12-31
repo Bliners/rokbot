@@ -398,6 +398,7 @@ export class WorkerDelegation {
     targetUserEntryId?: string;
     targetUserSeq?: number;
     targetUserPrompt?: string;
+    originRequestIds?: string[];
     handoff: {
       messages: ChatMessage[];
       sentState: SentPrefixState | null;
@@ -421,6 +422,7 @@ export class WorkerDelegation {
       ...(params.targetUserEntryId ? { targetUserEntryId: params.targetUserEntryId } : {}),
       ...(params.targetUserSeq ? { targetUserSeq: params.targetUserSeq } : {}),
       ...(params.targetUserPrompt ? { targetUserPrompt: params.targetUserPrompt } : {}),
+      ...(params.originRequestIds?.length ? { originRequestIds: params.originRequestIds } : {}),
       handoff: params.handoff,
     });
     if (record.status === 'error') {

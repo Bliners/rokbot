@@ -6,6 +6,7 @@ import type { ChatMessage, Usage } from './providers/types.js';
 import { formatReplyToContext } from './reply-context.js';
 import type { TurnAttachments } from './turn-attachments.js';
 import { finishBotTurn } from './turn-completion.js';
+import { resolveCatchUpReplyTarget } from './turn-kickoff.js';
 import type { TurnGeneration } from './turn-lifecycle.js';
 import type { TurnOptions } from './turn-options.js';
 import { runTurnSteps } from './turn-steps.js';
@@ -253,9 +254,18 @@ export async function runBotLoop(
   }
   if (requireVisibleReply && turnOpts?.targetUserEntryId) {
     const targetRef = turnOpts.targetUserEntryId.trim();
+    const needsCatchUpQuote = Boolean(
+      resolveCatchUpReplyTarget(deps.db, convId, targetRef, turnOpts.targetUserSeq, {
+        currentRequestId: requestId,
+        originRequestIds: turnOpts.originRequestIds,
+        originSubagentIds: turnOpts.originSubagentIds,
+      }),
+    );
     const replyReminder = contextReminder({
       role: 'user',
-      content: `<system_reminder>This turn MUST deliver a clear visible answer to the user's earlier message (entryId: ${targetRef}). If newer messages arrived in between, use SendToUser(replyTo: "${targetRef}") or quote the message with \`> excerpt\` so it is clear which message you are replying to. NEVER output NO_REPLY or end silently.</system_reminder>`,
+      content: needsCatchUpQuote
+        ? `<system_reminder>This turn MUST deliver a clear visible answer to the user's earlier message. The host will automatically attach a single native quote on your first reply — reply naturally like a real person without adding \`> quote\` blocks or repeating \`replyTo\` on follow-ups. NEVER output NO_REPLY or end silently.</system_reminder>`
+        : `<system_reminder>This turn MUST deliver a clear visible answer to the user's message. Reply naturally without quoting since no other messages intervened. NEVER output NO_REPLY or end silently.</system_reminder>`,
     });
     messages.push(replyReminder);
   }
