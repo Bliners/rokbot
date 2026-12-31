@@ -65,16 +65,19 @@ class HostHttpException(
         get() = statusCode == 401
 }
 
-internal fun decodeSendPromptResponseLenient(raw: String): SendPromptResponse {
-    if (raw.isBlank()) return SendPromptResponse()
+internal fun decodeSendPromptResponseLenient(
+    raw: String,
+    defaultAccepted: Boolean = true
+): SendPromptResponse {
+    if (raw.isBlank()) return SendPromptResponse(accepted = defaultAccepted)
     val root = runCatching { HostEventDecoder.json.parseToJsonElement(raw) }.getOrNull()
-    val obj = root as? JsonObject ?: return SendPromptResponse()
+    val obj = root as? JsonObject ?: return SendPromptResponse(accepted = defaultAccepted)
     val accepted = (obj["accepted"] as? JsonPrimitive)?.let { primitive ->
         primitive.booleanOrNull ?: when (primitive.contentOrNull?.trim()?.lowercase()) {
             "0", "false", "no", "" -> false
             else -> true
         }
-    } ?: true
+    } ?: defaultAccepted
     val nonce = (obj["nonce"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     val messageId = (obj["messageId"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     val entries = (obj["entries"] as? JsonArray)?.mapIndexedNotNull { index, element ->
@@ -956,7 +959,7 @@ class HostApiService(
             }
             put("directAddressedAcceptance", true)
         })
-        return decodeSendPromptResponseLenient(raw)
+        return decodeSendPromptResponseLenient(raw, defaultAccepted = true)
     }
 
     suspend fun promptAcceptanceStatus(agentId: String?, clientNonce: String): SendPromptResponse? {
@@ -965,7 +968,7 @@ class HostApiService(
                 if (!agentId.isNullOrBlank()) put("agentId", agentId)
                 put("clientNonce", clientNonce)
             })
-            decodeSendPromptResponseLenient(raw)
+            decodeSendPromptResponseLenient(raw, defaultAccepted = false)
         } catch (e: HostHttpException) {
             if (e.statusCode == 404) null else throw e
         }

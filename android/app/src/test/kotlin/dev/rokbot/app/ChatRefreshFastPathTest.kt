@@ -112,6 +112,44 @@ class ChatRefreshFastPathTest {
     }
 
     @Test
+    fun decodeSendPromptResponseLenient_acceptanceStatusFallsBackToUnaccepted() {
+        val malformed = listOf(
+            "",
+            "   ",
+            "<html><body>proxy error</body></html>",
+            "true",
+            "[1,2,3]",
+            "{}",
+            """{"entries":[]}""",
+            """{"accepted":{"nested":true}}"""
+        )
+        malformed.forEach { raw ->
+            val decoded = decodeSendPromptResponseLenient(raw, defaultAccepted = false)
+            assertFalse("expected unaccepted for raw=$raw", decoded.accepted)
+            assertTrue("expected no entries for raw=$raw", decoded.entries.isEmpty())
+        }
+
+        val accepted = decodeSendPromptResponseLenient(
+            """{"accepted":true,"entries":[{"kind":"message","id":"e1","seq":1,"timestampMs":1000,"role":"user","content":"hi","clientNonce":"n1"}]}""",
+            defaultAccepted = false
+        )
+        assertTrue(accepted.accepted)
+        assertEquals(listOf("e1"), accepted.entries.map { it.id })
+
+        val explicitFalse = decodeSendPromptResponseLenient("""{"accepted":false}""", defaultAccepted = true)
+        assertFalse(explicitFalse.accepted)
+    }
+
+    @Test
+    fun decodeSendPromptResponseLenient_sendPromptDefaultStaysLenient() {
+        listOf("", "<html>proxy 200</html>", "[]", "{}", """{"entries":[]}""").forEach { raw ->
+            val decoded = decodeSendPromptResponseLenient(raw)
+            assertTrue("expected accepted by default for raw=$raw", decoded.accepted)
+        }
+        assertTrue(decodeSendPromptResponseLenient("""{"accepted":true}""", defaultAccepted = true).accepted)
+    }
+
+    @Test
     fun shouldReconcileOptimisticEntry_requiresMessageForTextAndAllowsAttachmentForPureAttachment() {
         val textLocal = TranscriptEntry(
             kind = "message", id = "local-1", seq = 0L, timestampMs = 1000L,

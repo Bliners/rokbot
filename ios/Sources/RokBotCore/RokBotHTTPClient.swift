@@ -719,8 +719,8 @@ public actor RokBotHTTPClient {
         }
     }
 
-    private func decodeSendPromptResult(_ res: JSONValue) -> SendPromptResult {
-        let accepted = res["accepted"]?.bool ?? true
+    private func decodeSendPromptResult(_ res: JSONValue, defaultAccepted: Bool = true) -> SendPromptResult {
+        let accepted = res["accepted"]?.bool ?? defaultAccepted
         let entries = (res["entries"]?.array ?? []).compactMap { TranscriptNormaliser.normalise($0) }
         return SendPromptResult(accepted: accepted, entries: entries)
     }
@@ -750,7 +750,7 @@ public actor RokBotHTTPClient {
 
         do {
             let res = try await rpc("sendPrompt", args: .object(args))
-            return decodeSendPromptResult(res)
+            return decodeSendPromptResult(res, defaultAccepted: true)
         } catch let err as RokBotError where !err.isPermanentSendFailure && !err.isUnauthorized {
             // Network/timeout ambiguity: check promptAcceptanceStatus before caller schedules a retry.
             if let alreadyAccepted = try? await promptAcceptanceStatusWithResult(agentId: agentId, clientNonce: clientNonce),
@@ -787,7 +787,7 @@ public actor RokBotHTTPClient {
         if let agentId { args["agentId"] = .string(agentId) }
         do {
             let res = try await rpc("promptAcceptanceStatus", args: .object(args))
-            return decodeSendPromptResult(res)
+            return decodeSendPromptResult(res, defaultAccepted: false)
         } catch let err as RokBotError where err.statusCode == 404 {
             return SendPromptResult(accepted: false, entries: [])
         }

@@ -432,6 +432,52 @@ final class ChatRefreshFastPathTests: XCTestCase {
     }
 
     @MainActor
+    func testPromptAcceptanceStatusFallsBackToUnacceptedAndSendPromptStaysLenient() async throws {
+        func makeClient(status: Int = 200, body: String) -> RokBotHTTPClient {
+            let transport = MockTransport { _ in
+                (status, ["Content-Type": "application/json"], Data(body.utf8))
+            }
+            return RokBotHTTPClient(
+                baseURL: URL(string: "http://127.0.0.1:18990"), token: "tok", transport: transport
+            )
+        }
+
+        for body in ["{}", #"{"entries":[]}"#, "[]", "null", "true", #"{"accepted":{"nested":true}}"#] {
+            let result = try await makeClient(body: body)
+                .promptAcceptanceStatusWithResult(agentId: "bot-a", clientNonce: "n1")
+            XCTAssertFalse(result.accepted, "expected unaccepted for body=\(body)")
+            XCTAssertTrue(result.entries.isEmpty)
+        }
+
+        // Non-JSON 200 (e.g. proxy HTML): must either throw or decode as unaccepted, never accepted=true.
+        do {
+            let result = try await makeClient(body: "<html><body>proxy 200</body></html>")
+                .promptAcceptanceStatusWithResult(agentId: "bot-a", clientNonce: "n1")
+            XCTAssertFalse(result.accepted)
+        } catch {
+            // Propagating the decode/transport error is the expected safe behavior.
+        }
+
+        let acceptedBody = """
+        {"accepted":true,"entries":[{"id":"u-1","kind":"message","seq":1,"timestampMs":1000,"role":"user","content":"hi","clientNonce":"n1"}]}
+        """
+        let accepted = try await makeClient(body: acceptedBody)
+            .promptAcceptanceStatusWithResult(agentId: "bot-a", clientNonce: "n1")
+        XCTAssertTrue(accepted.accepted)
+        XCTAssertEqual(accepted.entries.map(\.id), ["u-1"])
+
+        // sendPrompt 200 response remains lenient when accepted is absent.
+        let sendResult = try await makeClient(body: "{}")
+            .sendPromptWithResult(agentId: "bot-a", clientNonce: "n1", prompt: "hi")
+        XCTAssertTrue(sendResult.accepted)
+        XCTAssertTrue(sendResult.entries.isEmpty)
+
+        let explicitFalse = try await makeClient(body: #"{"accepted":false}"#)
+            .sendPromptWithResult(agentId: "bot-a", clientNonce: "n1", prompt: "hi")
+        XCTAssertFalse(explicitFalse.accepted)
+    }
+
+    @MainActor
     func testMainSSEReconnectNotifiesActiveChatRefreshOnlyOnReconnect() async throws {
         let refreshCount = TestCapture<Int>(0)
         let transport = MockTransport { req in
